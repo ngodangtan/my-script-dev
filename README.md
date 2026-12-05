@@ -36,6 +36,7 @@ If the app crashes, it's rebuilt and relaunched automatically. If it crashes aga
 
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`; see `hotreload-ios --help`.
 Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`).
+With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
 > the injection settings, and only its launch loads InjectionIII.

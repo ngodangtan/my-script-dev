@@ -134,6 +134,41 @@ CONFIGURATION=Debug
 Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
 then `.hotreload-ios`, then auto-detection. After you answer a question, the script prints the line to add.
 
+### Projects with several schemes
+
+If the project has more than one scheme and none is set, the command asks:
+
+```
+▸ Which scheme should be built?
+   1) MyApp
+   2) MyApp-Dev
+   3) MyApp-Staging
+   4) Pods-MyApp
+   Choose [1]: 2
+▸ Tip: add SCHEME=MyApp-Dev to /path/MyApp/.hotreload-ios to skip this question.
+```
+
+- The scheme named like the project comes first and is the default. CocoaPods `Pods-*` schemes come last.
+- To always use one scheme, save it once: `echo 'SCHEME=MyApp-Dev' > .hotreload-ios`.
+- To use a different scheme for one run: `hotreload-ios --scheme MyApp-Staging`.
+- The name must match exactly. `xcodebuild -list` in the project folder shows them.
+- A scheme that doesn't build an app (framework, tests, `Pods-*`) is refused with `Scheme X does not build an app`.
+- Without a terminal to ask in (run from another script), it takes the first scheme in the list
+  and prints `Several schemes; using X (use --scheme to choose)`. Set the scheme explicitly there.
+- If your environments are build configurations in one scheme rather than separate schemes,
+  choose the configuration too: `--configuration Staging` or `CONFIGURATION=Staging`. Hot reload
+  needs a debug-style (unoptimized) configuration; Release builds can't be injected.
+- If the folder has several `.xcodeproj` / `.xcworkspace` files, it asks for that first
+  (`CONTAINER=MyApp.xcworkspace` saves the answer).
+
+Example setup for a project with many schemes:
+
+```bash
+cd ~/path/to/MyApp
+printf 'SCHEME=MyApp-Dev\nCONFIGURATION=Debug\n' > .hotreload-ios
+hotreload-ios
+```
+
 ### Keys while it runs
 
 ```
