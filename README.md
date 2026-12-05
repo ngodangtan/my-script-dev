@@ -1,4 +1,4 @@
-# hotreload
+# hotreload-ios
 
 Hot reload **any iOS app** in the Simulator with [InjectionIII](https://github.com/johnno1962/InjectionIII),
 **without adding anything to the project**: no package, no code, no build-setting changes.
@@ -17,7 +17,7 @@ InjectionIII 5.2.1RC5 to `~/Library/Caches/InjectionIII-cli/` and builds the hel
 
 ```bash
 cd ~/path/to/MyApp        # any folder containing a .xcodeproj or .xcworkspace (or a subfolder)
-hotreload
+hotreload-ios
 ```
 
 ```
@@ -34,7 +34,7 @@ Edit any `.swift` file of the app and save. The visible screen rebuilds with the
 
 If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
-Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`; see `hotreload --help`.
+Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`; see `hotreload-ios --help`.
 Per-project defaults can go in a `.hotreload` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
@@ -52,7 +52,7 @@ Per-project defaults can go in a `.hotreload` file (`SCHEME=…`, `CONTAINER=…
 |---|---|
 | [`hotreload.sh`](hotreload.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
-| [`install.sh`](install.sh) | Installs or uninstalls (`--uninstall`) the `hotreload` command |
+| [`install.sh`](install.sh) | Installs or uninstalls (`--uninstall`) the `hotreload-ios` command |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log: why it works this way and which alternatives were rejected |

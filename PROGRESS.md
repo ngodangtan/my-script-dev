@@ -1,6 +1,6 @@
 # Hot Reload: Progress Log
 
-`hotreload`: hot reload for **any iOS app** with [InjectionIII](https://github.com/johnno1962/InjectionIII),
+`hotreload-ios`: hot reload for **any iOS app** with [InjectionIII](https://github.com/johnno1962/InjectionIII),
 run as one command, **without adding anything to the project**. It was built first inside the
 ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload` as a global tool (step 9).
 
@@ -24,7 +24,7 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload`
 | Crash-loop guard (10 s) | ✅ Tested |
 | Build error during restart → script keeps running | ✅ Tested |
 | Restart rebuild time (1 file changed) | ~7 s |
-| Works with any project (`hotreload` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
+| Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Tool folder under git | ❌ `~/Developer/hotreload` isn't a git repo (yet) |
@@ -33,14 +33,14 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload`
 
 | File | Purpose |
 |---|---|
-| `~/Developer/hotreload/hotreload.sh` | The `hotreload` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
+| `~/Developer/hotreload/hotreload.sh` | The `hotreload-ios` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | `~/Developer/hotreload/AutoReload.m` | Helper dylib (not part of any app). After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen; it skips SwiftUI screens. |
 | `~/Developer/hotreload/install.sh` | Creates or removes the `~/.local/bin/hotreload` symlink and runs `setup` |
 | `~/Developer/hotreload/README.md` | Tool overview: install, use, keys, files, requirements |
 | `~/Developer/hotreload/HOT_RELOAD.md` | Full user guide |
 | `~/Developer/hotreload/PROGRESS.md` | This file |
 | `~/Developer/hotreload/DECISIONS.md` | Design decisions and rejected alternatives |
-| ShopRx `README.md` | "Hot reload (optional)" section: run `hotreload` in the project folder |
+| ShopRx `README.md` | "Hot reload (optional)" section: run `hotreload-ios` in the project folder |
 
 Also created by the command:
 - `~/.local/bin/hotreload`: symlink to `hotreload.sh` (made by `install.sh`)
@@ -178,6 +178,7 @@ Also created by the command:
 | `.hotreload` parser / no project found | quotes, spaces, comments, unknown key warning, no trailing newline; clear error outside a project | ✅ |
 
 - **ShopRx cleanup:** `tools/hotreload/` was removed (a staged deletion; the files remain in commit `0f140b5`). Its README now says to run `hotreload`.
+- **Renamed** the command to `hotreload-ios` (user request). `install.sh` creates `~/.local/bin/hotreload-ios` and removes the old `hotreload` link if it points to this tool. The folder, the script file `hotreload.sh` and the `.hotreload` settings file keep their names.
 
 ---
 

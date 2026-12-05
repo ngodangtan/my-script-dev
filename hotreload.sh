@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# hotreload: hot reload any iOS app in the Simulator with InjectionIII,
+# hotreload-ios: hot reload any iOS app in the Simulator with InjectionIII,
 # without adding anything to the project.
 #
-#   cd MyApp && hotreload            build, launch with hot reload, stream logs
-#   hotreload launch                 relaunch the last build (no rebuild)
-#   hotreload setup                  only download InjectionIII + build the helper
-#   hotreload --help                 all options
+#   cd MyApp && hotreload-ios            build, launch with hot reload, stream logs
+#   hotreload-ios launch                 relaunch the last build (no rebuild)
+#   hotreload-ios setup                  only download InjectionIII + build the helper
+#   hotreload-ios --help                 all options
 #
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
 # If the app stops on its own (e.g. a crash), it is rebuilt and relaunched.
@@ -35,9 +35,9 @@ die() { err "$*"; exit 1; }
 
 usage() {
     cat <<'EOF'
-hotreload: hot reload an iOS app in the Simulator with InjectionIII (no project changes)
+hotreload-ios: hot reload an iOS app in the Simulator with InjectionIII (no project changes)
 
-Usage:  hotreload [run|launch|setup] [options]
+Usage:  hotreload-ios [run|launch|setup] [options]
 
 Commands:
   run       (default) build, install and launch with hot reload
@@ -86,7 +86,7 @@ while (( $# )); do
         --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
         -c|--configuration) ARG_CONFIGURATION="${2:?--configuration needs a name}"; shift ;;
         -h|--help)          usage; exit 0 ;;
-        *)                  die "Unknown argument: $1 (see hotreload --help)" ;;
+        *)                  die "Unknown argument: $1 (see hotreload-ios --help)" ;;
     esac
     shift
 done
@@ -186,7 +186,7 @@ find_project_dir() {
         [[ -n "$ARG_PROJECT" ]] && break
         dir="$(dirname "$dir")"
     done
-    die "No .xcodeproj or .xcworkspace found in ${ARG_PROJECT:-$PWD} or its parent folders. Run hotreload inside your project folder, or pass --project."
+    die "No .xcodeproj or .xcworkspace found in ${ARG_PROJECT:-$PWD} or its parent folders. Run hotreload-ios inside your project folder, or pass --project."
 }
 
 # Reads KEY=VALUE lines from <project>/.hotreload (no shell code is run).

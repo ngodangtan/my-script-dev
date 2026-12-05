@@ -1,7 +1,7 @@
 # Hot Reload Guide (InjectionIII)
 
 This guide shows how to run **any iOS app project** in the Simulator with live code reloading,
-using the `hotreload` command. Examples use the ShopRx sample app (UIKit + RxSwift).
+using the `hotreload-ios` command. Examples use the ShopRx sample app (UIKit + RxSwift).
 You edit a `.swift` file, save it, and a few seconds later the running app shows the change. You don't rebuild or relaunch, and you lose no navigation state.
 
 It uses [InjectionIII](https://github.com/johnno1962/InjectionIII) **without adding anything to the Xcode project**:
@@ -40,7 +40,7 @@ The script detects this and prints a warning. To hot reload on Intel, open Injec
 in its menu before saving files. This path hasn't been tested.
 
 If you have several Xcode versions, choose one with `sudo xcode-select -s /Applications/Xcode-26.app`,
-or for a single run with `DEVELOPER_DIR=/Applications/Xcode-26.app/Contents/Developer hotreload`.
+or for a single run with `DEVELOPER_DIR=/Applications/Xcode-26.app/Contents/Developer hotreload-ios`.
 
 ---
 
@@ -56,7 +56,7 @@ Then, in **any** iOS project folder (or a subfolder of it):
 
 ```bash
 cd ~/path/to/MyApp
-hotreload
+hotreload-ios
 ```
 
 The command:
@@ -106,10 +106,10 @@ While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. 
 ## 3. Commands
 
 ```bash
-hotreload                     # (default "run") build + install + launch with hot reload
-hotreload launch              # reinstall + relaunch the last build, no rebuild
-hotreload setup               # only download InjectionIII and build the helper
-hotreload --help              # all options
+hotreload-ios                 # (default "run") build + install + launch with hot reload
+hotreload-ios launch          # reinstall + relaunch the last build, no rebuild
+hotreload-ios setup           # only download InjectionIII and build the helper
+hotreload-ios --help          # all options
 ```
 
 | Option | Purpose |
@@ -195,14 +195,14 @@ To skip the question, or to use a simulator that isn't open, set `SIM_ID`:
 
 ```bash
 xcrun simctl list devices available          # find the UDID
-SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B hotreload
+SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B hotreload-ios
 ```
 
 ---
 
 ## 4. Daily workflow
 
-1. Run `hotreload` in the project folder once at the start of a session.
+1. Run `hotreload-ios` in the project folder once at the start of a session.
 2. Go to the screen you are working on in the simulator.
 3. Edit and save, as often as you like:
    - **Screens** (`*ViewController.swift`): change the layout, colours, fonts, text, constraints or bindings.
@@ -261,7 +261,7 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 
 | Piece | What it does |
 |---|---|
-| `hotreload` (`~/Developer/hotreload/hotreload.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
+| `hotreload-ios` (`~/Developer/hotreload/hotreload.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
 | **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionIII reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>If a source file's compile command isn't in any build log, the script touches that file and builds again. |
 | **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionIII's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. |
@@ -290,7 +290,7 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 | Screen behaves strangely after many reloads | Some state lives outside the screen (services, coordinators, singletons) and isn't reset by a reload. Press **`r`** for a clean start. |
 | App launches on a simulator you aren't watching | Several simulators are open and the script couldn't ask (e.g. it wasn't run from a terminal). Pick one when asked, or set `SIM_ID` (see section 3). |
 | `No iPhone simulator found` | Install an iOS simulator runtime in Xcode › Settings › Components. |
-| `No .xcodeproj or .xcworkspace found…` | Run `hotreload` inside the project folder (or a subfolder), or pass `--project <path>`. |
+| `No .xcodeproj or .xcworkspace found…` | Run `hotreload-ios` inside the project folder (or a subfolder), or pass `--project <path>`. |
 | `Scheme X does not build an app` | The chosen scheme is a framework or test scheme. Use `--scheme <AppScheme>` or `SCHEME=` in `.hotreload`. |
 | `No schemes found` | Xcode creates schemes when the project is first opened. Open it in Xcode once, or share a scheme. |
 | `InjectionIII ignores files under ~/Library, /tmp and hidden folders…` | Move the project to a normal folder such as `~/Developer` or `~/Desktop`. |
@@ -300,7 +300,7 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 For more detail, add `SIMCTL_CHILD_INJECTION_DETAIL=1` in front of the command:
 
 ```bash
-SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload
+SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload-ios
 ```
 
 ---
@@ -310,7 +310,7 @@ SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload
 Nothing is installed into your projects, so removing it is just deleting files:
 
 ```bash
-~/Developer/hotreload/install.sh --uninstall # removes the hotreload command
+~/Developer/hotreload/install.sh --uninstall # removes the hotreload-ios command
 rm -rf ~/Developer/hotreload                 # the tool itself
 rm -rf ~/Library/Caches/InjectionIII-cli     # downloaded InjectionIII + compiled helper
 ```
