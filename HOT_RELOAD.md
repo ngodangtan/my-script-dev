@@ -1,0 +1,326 @@
+# Hot Reload Guide (InjectionIII)
+
+This guide shows how to run **any iOS app project** in the Simulator with live code reloading,
+using the `hotreload` command. Examples use the ShopRx sample app (UIKit + RxSwift).
+You edit a `.swift` file, save it, and a few seconds later the running app shows the change. You don't rebuild or relaunch, and you lose no navigation state.
+
+It uses [InjectionIII](https://github.com/johnno1962/InjectionIII) **without adding anything to the Xcode project**:
+- no Swift package
+- no `Bundle(path:).load()` line in the code
+- no changes to build settings or the scheme
+
+A single command does all of it. It lives in `~/Developer/hotreload`, outside your projects.
+
+---
+
+## 1. Requirements
+
+| Requirement | Notes |
+|---|---|
+| Mac with **Apple Silicon** | InjectionIII's standalone mode doesn't work on Intel Macs (see [Xcode versions](#xcode-versions)) |
+| Xcode **16.3 or later** | Tested with Xcode 27.2. Xcode 26 is expected to work (see below) |
+| An iPhone simulator | Install one in Xcode › Settings › Components if `xcrun simctl list devices available` shows none |
+| Internet (first run only) | The script downloads the InjectionIII release (about 30 MB) once |
+| `xcbeautify` *(optional)* | `brew install xcbeautify` gives shorter build output |
+
+You do **not** need to install or open InjectionIII.app yourself.
+
+### Xcode versions
+
+| Xcode | Status | Notes |
+|---|---|---|
+| **27.x** | ✅ Tested (27.2) | Simulators are shown in `DeviceHub.app`, which the script opens when it boots a simulator |
+| **26.x** | ✅ Expected to work, not run here | InjectionIII 5.2.1RC5 is built with Xcode 26.1.1. The script opens `Simulator.app` (Xcode 26 has no DeviceHub), and that fallback was checked with a simulated Xcode 26 layout. |
+| 16.3 – 16.x | Should work | Same build settings. `EMIT_FRONTEND_COMMAND_LINES` is needed from 16.3 on. |
+| Older than 16 | ❌ | The project format (`objectVersion 77`) needs Xcode 16+ |
+
+**Intel Macs** (Xcode 26 still runs on them): InjectionIII's standalone mode only works on Apple Silicon.
+The script detects this and prints a warning. To hot reload on Intel, open InjectionIII.app
+(`~/Library/Caches/InjectionIII-cli/5.2.1RC5/InjectionIII.app`) and select the project folder
+in its menu before saving files. This path hasn't been tested.
+
+If you have several Xcode versions, choose one with `sudo xcode-select -s /Applications/Xcode-26.app`,
+or for a single run with `DEVELOPER_DIR=/Applications/Xcode-26.app/Contents/Developer hotreload`.
+
+---
+
+## 2. Install and quick start
+
+Install once:
+
+```bash
+~/Developer/hotreload/install.sh      # creates ~/.local/bin/hotreload, downloads InjectionIII
+```
+
+Then, in **any** iOS project folder (or a subfolder of it):
+
+```bash
+cd ~/path/to/MyApp
+hotreload
+```
+
+The command:
+1. Finds the project. It looks for a `.xcworkspace` first (e.g. CocoaPods), then a `.xcodeproj`, in the current folder or a parent folder.
+2. Finds the app scheme, the app target and its bundle ID. If there are several schemes, it asks.
+3. Picks the simulator that's open. If several are open, it asks.
+4. Builds the app with the injection settings, installs it and launches it with hot reload on.
+
+```
+▸ Project: ShopRx.xcodeproj · scheme ShopRx · target ShopRx · com.example.ShopRx
+```
+
+When you see this line, it's ready:
+
+```
+💉 Standalone InjectionIII available for sources under [...]
+```
+
+Leave the terminal open, then:
+
+1. Open any Swift file of your app, e.g. ShopRx's `ShopRx/Scenes/Home/HomeViewController.swift`.
+2. Change something visible, for example:
+   ```swift
+   collectionView.backgroundColor = .systemMint.withAlphaComponent(0.3)
+   ```
+3. Save (⌘S).
+
+The terminal shows:
+
+```
+💉 Compiling .../HomeViewController.swift
+💉 Loading .dylib ...
+💉 Injected type #1 'ShopRx.HomeViewController'
+🔥 AutoReload: reloaded ShopRx.HomeViewController
+```
+
+The screen flashes yellow briefly and shows your change.
+
+While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. See
+[Keys while it runs](#keys-while-it-runs).
+
+> **The first save after a launch may be skipped.** InjectionIII uses that first
+> file change to locate the build log. If nothing happens, save again.
+
+---
+
+## 3. Commands
+
+```bash
+hotreload                     # (default "run") build + install + launch with hot reload
+hotreload launch              # reinstall + relaunch the last build, no rebuild
+hotreload setup               # only download InjectionIII and build the helper
+hotreload --help              # all options
+```
+
+| Option | Purpose |
+|---|---|
+| `-p, --project PATH` | Project folder, `.xcodeproj` or `.xcworkspace` (default: current folder or a parent) |
+| `-s, --scheme NAME` | Scheme to build (default: the only scheme, or ask) |
+| `--sim UDID` | Simulator to run on (default: the open one, or ask) |
+| `-c, --configuration NAME` | Build configuration (default: `Debug`) |
+
+### Per-project defaults: `.hotreload`
+
+To skip the questions for a project, put a `.hotreload` file in its folder. It's plain
+`KEY=VALUE` lines, it's never run as code, and the Xcode project isn't touched:
+
+```
+SCHEME=MyApp
+CONTAINER=MyApp.xcworkspace
+SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
+CONFIGURATION=Debug
+```
+
+Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
+then `.hotreload`, then auto-detection. After you answer a question, the script prints the line to add.
+
+### Keys while it runs
+
+```
+▸ Hot reload on. Save a .swift file to inject.   Keys: r = restart app · q = quit
+```
+
+| Key | What happens |
+|---|---|
+| **`r`** | **Restart.** Stops the app, rebuilds **only the files you changed** (usually a few seconds), reinstalls and relaunches it with hot reload on. Use it for changes that can't be hot reloaded (see section 5). |
+| **`q`** or Ctrl-C | Stops the app and the script. |
+
+You don't need to press Enter.
+
+**Automatic restart.** If the app stops on its own, for example because injected code crashed after you added a stored property, the script notices, rebuilds and relaunches it:
+
+```
+✗ The app stopped unexpectedly. Restarting…
+```
+
+**Crash-loop guard.** If the app stops within 10 seconds of launching, it's probably crashing on start-up, so the script **doesn't** restart it again:
+
+```
+✗ The app stopped within 10s of launching, so it isn't restarted automatically (to avoid a crash loop).
+✗ Fix the code, save, then press r.
+```
+
+**Build errors.** If a restart's build fails, the errors are shown and the script keeps running. Fix the code, save, and press `r` again.
+
+After a restart the app opens on its first screen, so navigate back to the screen you were working on.
+
+### Options (environment variables)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SIM_ID` | the simulator that's open (see below) | Run on this simulator instead of picking one automatically |
+| `CONFIGURATION` | `Debug` | Build configuration (keep it `Debug`) |
+| `INJECTION_APP` | `/Applications/InjectionIII.app` if present, otherwise the cached download | Use a specific InjectionIII.app |
+| `INJECTION_VERSION` | `5.2.1RC5` | Release to download |
+| `CRASH_WINDOW` | `10` | Seconds after launch during which a stop counts as a start-up crash (not restarted automatically) |
+
+### Which simulator it runs on
+
+The script finds the simulator that's open by itself, so you usually don't set anything:
+
+| Simulators open | What the script does |
+|---|---|
+| **One** | Uses it. |
+| **Several** | Asks which one, newest first; press Enter to take the first one. If it can't ask (no terminal), it uses the one you used most recently. |
+| **None** | Boots the iPhone simulator you used most recently and opens its window (DeviceHub in Xcode 27+, Simulator.app in older Xcode). |
+
+```
+▸ Several simulators are open. Which one should the app run on?
+   1) iPhone 17 (iOS 27.2)
+   2) iPhone 17 Pro (iOS 26.5)
+   Choose [1]:
+```
+
+To skip the question, or to use a simulator that isn't open, set `SIM_ID`:
+
+```bash
+xcrun simctl list devices available          # find the UDID
+SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B hotreload
+```
+
+---
+
+## 4. Daily workflow
+
+1. Run `hotreload` in the project folder once at the start of a session.
+2. Go to the screen you are working on in the simulator.
+3. Edit and save, as often as you like:
+   - **Screens** (`*ViewController.swift`): change the layout, colours, fonts, text, constraints or bindings.
+   - **View models** (`*ViewModel.swift`): change the logic inside `transform`. The visible screen is rebuilt, so the new code runs immediately.
+   - **Cells and views** (`*Cell.swift`, `Common/Views/*`): change their configuration or style.
+4. Some changes need a restart (see the next section). For those, press **`r`** in the terminal. If the app crashes, it restarts by itself.
+
+You can edit in any editor (Xcode, VS Code, Cursor and so on). The script only watches files on disk.
+
+---
+
+## 5. What can and can't be hot reloaded
+
+| ✅ Works live | ❌ Needs a restart (press `r`) |
+|---|---|
+| Changing the body of any function, method, computed property or closure | Adding, removing or reordering **stored properties** (`let` / `var` with storage) |
+| Layout, colours, fonts, text, constraints | Adding or removing methods on a **non-final class** |
+| Rx bindings and operators in `bindViewModel()` / `transform()` | Adding, renaming or deleting **files** |
+| Struct and enum methods (the script enables `-interposable`) | Changes to `AppDelegate` / `SceneDelegate` start-up code (it already ran) |
+| `private` helpers, if the function that calls them is in the same file | Changes to code that has already run and that no screen rebuild runs again (e.g. singletons) |
+
+**How the screen refresh works:** after each injection, the screen on top is rebuilt:
+1. **RxSwift projects only:** if the screen has a `disposeBag` property, it's replaced with a new one. That disposes the old Rx bindings so the old code stops running. Projects without RxSwift skip this step.
+2. Its subviews are removed.
+3. `viewDidLoad()`, `viewWillAppear()` and `viewDidAppear()` run again, so `bindViewModel()` calls the **new** `transform()`.
+
+That's why a view model change, like changing ShopRx's "About" alert text in `ProfileViewModel`, shows up the next time you tap.
+
+Screens further back in the navigation stack refresh when you navigate to them again, or after a relaunch.
+
+> RxSwift projects: keep each screen's bindings in a property named exactly `disposeBag`
+> (as ShopRx's `BaseViewController` does). The helper looks it up by that name.
+
+**SwiftUI screens** (`UIHostingController`) are **not** rebuilt. Rebuilding them the UIKit way would blank them, so
+the helper leaves them alone and prints `… is a SwiftUI screen; it isn't rebuilt automatically`.
+Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection` /
+`.enableInjection()` to your SwiftUI views for live SwiftUI reloads.
+
+---
+
+## 6. How it works
+
+```
+ your editor ──save──▶ .swift file
+                          │  (file watcher inside the simulator app)
+                          ▼
+            InjectionIII recompiles that one file
+          (using the compile command from the build log)
+                          │
+                          ▼
+           new code loaded into the running app ──▶ old code replaced
+                          │
+                          ▼
+     AutoReload helper rebuilds the visible view controller
+```
+
+| Piece | What it does |
+|---|---|
+| `hotreload` (`~/Developer/hotreload/hotreload.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
+| **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
+| **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionIII reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>If a source file's compile command isn't in any build log, the script touches that file and builds again. |
+| **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionIII's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. |
+| **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
+| **Standalone mode** | The bundle runs the file watcher and recompiling inside the simulator, so InjectionIII.app never needs to run. It watches only the project folder and DerivedData. |
+| `AutoReload.m` | A small Objective-C helper, compiled into `~/Library/Caches/InjectionIII-cli/AutoReload.dylib`. It listens for `INJECTION_BUNDLE_NOTIFICATION`. It then replaces the top view controller's `disposeBag` with a new RxSwift `DisposeBag` (only if the app uses RxSwift), which it creates through RxSwift's exported Swift symbols at runtime, and rebuilds that screen. SwiftUI hosting screens are skipped. Thanks to it, the app needs no `@objc func injected()` methods. |
+
+Nothing from these tools is in the app target, so Release builds and archives aren't affected.
+
+---
+
+## 7. Troubleshooting
+
+| Symptom / message | Fix |
+|---|---|
+| Nothing happens after saving | Save once more (the first event is used to find the build log). Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder. |
+| Nothing ever injects (project was moved or copied) | Standalone InjectionIII ignores files under `~/Library` and hidden (`.`) folders, and paths through a symlink such as `/tmp` don't match the build log. Keep the project in a normal folder such as `~/Desktop` or `~/Developer`. |
+| A view model change doesn't show up | Make sure the terminal shows `🔥 AutoReload: reloaded … (old Rx bindings disposed)`. If it shows `reloaded …` **without** "(old Rx bindings disposed)", the screen has no `disposeBag` property (not a `BaseViewController` subclass), so the old bindings keep running. Re-run the script. |
+| `⚠️ Could not locate compile command for "...swift"` | The build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it). Press **`r`**. The rebuild records it again. |
+| `⚠️ Build log for project not found` | Press **`r`** (or use `run`, not `launch`) so a fresh build log exists. |
+| `⚠️ Project file ... does not contain the -interposable linker flag` | **Ignore it.** The flag is passed on the command line, not stored in the project file. |
+| `Class _TtC6ShopRx… is implemented in both …` | **Ignore it.** It is expected; InjectionIII prints "Ignore any duplicate class warning" right after. |
+| App crashes after an injection | You probably changed a stored property or added a method to a class. The script restarts the app automatically. |
+| `The app stopped within 10s of launching…` | The app crashes on start-up. Look at the crash output above it, fix the code, save, and press **`r`**. |
+| `Build failed. Fix the code, save, then press r.` | Fix the compile errors shown above it, save, and press **`r`**. |
+| Screen behaves strangely after many reloads | Some state lives outside the screen (services, coordinators, singletons) and isn't reset by a reload. Press **`r`** for a clean start. |
+| App launches on a simulator you aren't watching | Several simulators are open and the script couldn't ask (e.g. it wasn't run from a terminal). Pick one when asked, or set `SIM_ID` (see section 3). |
+| `No iPhone simulator found` | Install an iOS simulator runtime in Xcode › Settings › Components. |
+| `No .xcodeproj or .xcworkspace found…` | Run `hotreload` inside the project folder (or a subfolder), or pass `--project <path>`. |
+| `Scheme X does not build an app` | The chosen scheme is a framework or test scheme. Use `--scheme <AppScheme>` or `SCHEME=` in `.hotreload`. |
+| `No schemes found` | Xcode creates schemes when the project is first opened. Open it in Xcode once, or share a scheme. |
+| `InjectionIII ignores files under ~/Library, /tmp and hidden folders…` | Move the project to a normal folder such as `~/Developer` or `~/Desktop`. |
+| SwiftUI screen doesn't update | Expected; see "SwiftUI screens" in section 5. |
+| You built or ran from Xcode (⌘R) in between | Xcode's build doesn't use the injection settings. Press **`r`** (or run the script again) before using hot reload. |
+
+For more detail, add `SIMCTL_CHILD_INJECTION_DETAIL=1` in front of the command:
+
+```bash
+SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload
+```
+
+---
+
+## 8. Removing it
+
+Nothing is installed into your projects, so removing it is just deleting files:
+
+```bash
+~/Developer/hotreload/install.sh --uninstall # removes the hotreload command
+rm -rf ~/Developer/hotreload                 # the tool itself
+rm -rf ~/Library/Caches/InjectionIII-cli     # downloaded InjectionIII + compiled helper
+```
+
+Also delete any `.hotreload` files you created in projects.
+
+---
+
+## 9. Limitations
+
+- **Simulator only.** On a real device you'd have to change the app's code (InjectionIII's `copy_bundle.sh` build phase), which this setup avoids on purpose.
+- **Debug builds only.** Release builds optimise across files, and InjectionIII can't inject into that.
+- InjectionIII also has a newer successor, [InjectionNext](https://github.com/johnno1962/InjectionNext). Consider it if InjectionIII stops working with a future Xcode.

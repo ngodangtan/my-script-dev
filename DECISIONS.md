@@ -1,0 +1,201 @@
+# Hot Reload: Decision Log
+
+Design decisions for hot reloading iOS apps with InjectionIII (built first for the
+**ShopRx** sample app, then made into the generic `hotreload` command). Each entry
+records the context, the choice, the alternatives that were rejected, and the
+consequences.
+
+See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
+
+**The main constraint, from the user:** use InjectionIII, run it **by script**, and
+**don't install anything into the Xcode project.**
+
+---
+
+## D1. Load InjectionIII with `DYLD_INSERT_LIBRARIES`, not with code in the app
+**Date:** 2026-12-05
+
+- **Context.**
+  - InjectionIII's normal setup puts `Bundle(path: ".../iOSInjection.bundle")?.load()` in the app.
+  - The alternatives are adding the `HotReloading` or `Inject` Swift package.
+  - All of these change the project, which the user doesn't want.
+- **Decision.** Launch the app with `xcrun simctl launch` and
+  `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=<InjectionIII.app>/Contents/Resources/iOSInjection.bundle/iOSInjection`.
+  That loads the bundle before `main` without any code in the app.
+- **Rejected alternatives.**
+  - `Bundle.load()` in `AppDelegate`: a project change.
+  - The `HotReloading` or `Inject` packages: project changes.
+  - The `copy_bundle.sh` build phase: a project change, and only needed for real devices.
+- **Consequences.**
+  - **Simulator only.** Real devices can't load libraries from the Mac.
+  - **The app must be launched by the script.** A ⌘R launch from Xcode has no injection.
+
+## D2. Use InjectionIII's "standalone" mode (InjectionIII.app not running)
+- **Context.** With InjectionIII.app running, the Mac app does the file watching and recompiling, and the user picks the project in its menu. That's manual and GUI-based.
+- **Decision.**
+  - Don't run InjectionIII.app.
+  - The bundle falls back to standalone mode and does the watching and compiling inside the simulator.
+  - The script sets three environment variables:
+    - `INJECTION_STANDALONE=1`
+    - `INJECTION_DIRECTORIES=<project>,~/Library/Developer/Xcode/DerivedData`, which narrows the watch from the whole home folder
+    - `INJECTION_DERIVED_DATA=~/Library/Developer/Xcode/DerivedData`
+- **Consequences.**
+  - **Everything is scriptable.** There's no GUI step.
+  - **Watcher quirks apply:**
+    - The first event after a launch is used to find the build log, so the first save may be skipped.
+    - Changes are ignored while the app isn't active.
+    - `~/Library` and hidden folders are ignored, and `/tmp` (a symlink) paths don't match the build log.
+
+## D3. Pass the injection build settings on the `xcodebuild` command line
+- **Context.** InjectionIII needs two build settings:
+  - `EMIT_FRONTEND_COMMAND_LINES=YES`, because since Xcode 16.3 compile commands aren't logged otherwise.
+  - `-Xlinker -interposable`, so struct and `final` methods can be replaced.
+
+  The README says to add both to the project's Debug settings.
+- **Decision.** Pass `EMIT_FRONTEND_COMMAND_LINES=YES 'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable'` as `xcodebuild` arguments, and never edit `project.pbxproj`.
+- **Consequences.**
+  - **A harmless warning appears:** InjectionIII looks for `-interposable` in `project.pbxproj` and warns that it's missing.
+  - **Xcode's own builds don't have these settings**, so the user must build through the script (`r` or `run`).
+  - **Release and archive builds aren't affected.**
+
+## D4. Download a pinned InjectionIII release into a cache folder
+- **Decision.**
+  - Use `/Applications/InjectionIII.app` if it exists.
+  - Otherwise download release **5.2.1RC5** from GitHub to `~/Library/Caches/InjectionIII-cli/<version>/`.
+  - `INJECTION_APP` and `INJECTION_VERSION` can override this.
+- **Why.** Nothing goes into `/Applications` or the project, the version is reproducible, and removing it is just deleting the folder.
+- **Note.** The runtime has no hard-coded app path (checked in the source), so any location works.
+
+## D5. Make sure every source file's compile command is in a build log
+- **Context.**
+  - InjectionIII recompiles a file using the `swift-frontend` command it finds in the `.xcactivitylog` files.
+  - A build only logs the files it actually compiled, and a build with nothing to compile logs none.
+  - First symptom seen: `Could not locate compile command`.
+- **Decision.** The approach evolved in two steps:
+  1. *First version:* if the newest log had no compile commands, touch all sources and build again.
+  2. *Current:* after each build, extract every `-primary-file` path from **all** of this project's logs, with `\ ` unescaped. Touch only the `.swift` files that are missing and build once more. The logs folder comes from `BUILD_DIR` in the build settings.
+- **Why.** Restarts recompile only the changed files, so older logs must cover the rest. Checking each file stays correct after many restarts and keeps rebuilds small (about 7 s for one changed file).
+
+## D6. Redraw the screen with a separate helper dylib (`AutoReload.m`)
+- **Context.** After an injection the new code is in place, but nothing runs it again. InjectionIII's built-in answer is an `@objc func injected()` in each class, which is a project change.
+- **Decision.**
+  - A small Objective-C dylib, compiled by the script and loaded with `DYLD_INSERT_LIBRARIES` next to the bundle.
+  - It listens for `INJECTION_BUNDLE_NOTIFICATION`, which is posted after every injection.
+  - It finds the **top visible** view controller (going through presented, navigation and tab controllers, and skipping alerts).
+  - It removes that controller's subviews and sublayers, then calls `viewDidLoad`, `viewWillAppear` and `viewDidAppear`, followed by a short yellow flash.
+- **Rejected alternatives.**
+  - A `UIViewController` category that implements `injected()`. That triggers InjectionIII's heap "sweep", and it only fires for the injected class, not for view model or cell changes.
+  - Recreating the view controller. The helper doesn't know how to call `init(viewModel:)` with its dependencies.
+- **Consequences.**
+  - **Any saved file (view controller, view model, cell…) rebuilds the visible screen.**
+  - **Screens further back refresh** when you navigate to them again.
+  - **Code that ran only once doesn't run again:** initial values, `lazy var`, and view or cell `init`. Those changes need a restart (see D9).
+
+## D7. Reset `disposeBag` through Swift ABI symbols, without changing the app
+- **Context.**
+  - After D6, the old Rx bindings stayed alive, because `BaseViewController.disposeBag` is a `let`.
+  - Relays that survive the reload (e.g. `ProfileViewController.selectionRelay`) fed both the old and the new bindings.
+  - The old closure ran first, so changes in `ProfileViewModel` appeared not to work.
+- **Decision.**
+  - The helper looks up the ivar `disposeBag` with `class_getInstanceVariable`.
+  - It creates a new `DisposeBag` by calling two exported RxSwift symbols, looked up with `dlsym`:
+    - `$s7RxSwift10DisposeBagCMa`, the type metadata accessor
+    - `$s7RxSwift10DisposeBagCACycfC`, `__allocating_init()`
+  - Both are called with clang's `swiftcall` convention, with the metatype passed as `__attribute__((swift_context))` (LLVM `swiftself`).
+  - The new bag is stored in the ivar, and the old one is released, which disposes the old bindings.
+- **Rejected alternatives.**
+  - Making `disposeBag` a `var` and resetting it in `BaseViewController`: a project change.
+  - `class_createInstance` or `+new` on the Swift class: neither runs Swift's initializer, so the result crashes.
+  - A Swift helper compiled against RxSwift's `.swiftmodule`: more moving parts, since it would need the build products path and a matching compiler.
+- **Safeguards.**
+  - The helper is built with `-Werror`. The first version used `swift_self`, which isn't a clang attribute and was silently ignored.
+  - If the ivar or the symbols are missing, the reset is skipped, and the log line doesn't say "(old Rx bindings disposed)".
+- **Consequences.** It depends on the property name `disposeBag` and on RxSwift's symbols being exported, which they are in Debug builds.
+
+## D8. Pick the simulator automatically
+- **Context.**
+  - The user wanted the script to run on "the simulator that's open".
+  - Xcode 27 shows simulators in `DeviceHub.app`, and there's no Simulator.app.
+  - Reading other apps' window titles needs Screen Recording permission, and DeviceHub saves no preferences.
+  - The old `com.apple.iphonesimulator CurrentDeviceUDID` setting was stale.
+- **Decision.**
+  1. `SIM_ID`, if set.
+  2. The one booted simulator.
+  3. If several are booted: ask, ordered by `lastUsedAt` from `simctl list -j`, with Enter choosing the first. With no terminal, use the most recently used one.
+  4. If none is booted: boot the most recently used iPhone and open DeviceHub.app, falling back to Simulator.app on older Xcode.
+- **Why.** "Booted" is the closest signal to "open" that needs no permissions. Asking is better than guessing when it's ambiguous.
+- **Details.**
+  - Parsing uses `/usr/bin/python3` (comes with Xcode's tools).
+  - The code is compatible with bash 3.2.
+  - Ctrl-D at the prompt falls back to choice 1.
+
+## D9. Don't modify InjectionIII for the "needs restart" cases
+- **Context.** The user asked whether we could change the library so that every change hot reloads, including structural ones.
+- **Decision.** No. These limits come from how Swift lays out objects in memory, not from missing library features:
+  - **Adding or removing stored properties** changes the size and layout of objects that already exist. New code would read the wrong memory.
+  - **Initial values, `lazy var` and `init` code** already ran. Only creating the objects again would apply the change.
+  - **Tools that "support" this** (e.g. `Inject`'s host controllers) recreate the screen through code in the project, which D1 rules out.
+- **Instead.** Make restarts fast and automatic (D10).
+
+## D10. Hot restart: `r` key + automatic restart after a crash
+- **Decision.**
+  - **The app runs in the background:** `simctl launch --console-pty … </dev/null &`.
+    - stdin is redirected so the key reader keeps the terminal.
+    - The `simctl` process lives exactly as long as the app, so its exit tells us the app stopped.
+  - **The foreground loop** reads one key per second (`read -rsn1 -t 1`, no Enter needed):
+    - `r` stops the app, does an incremental build (with D5), reinstalls and relaunches.
+    - `q` or Ctrl-C stops the app and exits.
+  - **If the app stops without us asking**, the script restarts it automatically. If it stopped within `CRASH_WINDOW` seconds (default 10) of launching, it doesn't restart, and waits for `r` to avoid a crash loop.
+  - **Build failures don't exit the script.** It prints `Build failed. Fix the code, save, then press r.`
+  - **Without a terminal**, there are no keys. A start-up crash exits with an error.
+- **Implementation notes.**
+  - Functions used inside `if` / `||` can't rely on `set -e`, so `build_app` and `install_app` return errors explicitly.
+  - With job control off, background jobs ignore SIGINT, so the Ctrl-C trap stops the app itself.
+- **Deferred: option 3, restarting automatically on structural changes.** It would mean detecting added or removed stored properties on save. That's a heuristic (it could restart when it didn't need to), so it wasn't built. It's waiting for the user's decision.
+- **Consequences.** After a restart the app opens on Home; keeping the user's place would need code in the app. Any stop the script didn't cause, including swiping the app away, counts as a crash.
+
+## D11. How changes are tested
+- **Decision.** Test on a **temporary copy** of the project and a **different simulator**, so the user's running session isn't touched. Delete the copy and its DerivedData afterwards.
+- **Rules learned:** the copy must not be under `/tmp` (symlink paths don't match the log), under `~/Library` (ignored by the watcher) or in a hidden folder. `~/hotreload-selftest` works.
+- **Tools.**
+  - A throwaway `Probe.dylib` that listens for Darwin notifications (`simctl spawn … notifyutil -p`), switches tabs, simulates taps and prints the alert text. It was used for D7.
+  - `expect` simulates key presses for D8 and D10. On a single line, multi-pattern blocks must be written without outer braces; otherwise `expect` treats the block as one pattern.
+  - Crashes are forced with `pkill -SEGV`, filtered by the test simulator's UDID.
+
+## D12. Where the documentation lives
+- **Decision.** One user guide, `HOT_RELOAD.md`. It was first written in the project root at the user's request and later moved into `tools/hotreload/`. `PROGRESS.md` and `DECISIONS.md` live next to it and the script. `tools/hotreload/README.md` is a short overview of the folder (quick start, keys, files). The ShopRx app README stays in the project root and links to the guide from a "Hot reload (optional)" section.
+- **Why.** One source of truth for usage. The history and reasoning stay with the tool.
+
+## D13. Support Xcode 16.3+ (27 tested, 26 expected) and warn on Intel Macs
+- **Context.** The user asked whether the script also supports Xcode 26. Only Xcode 27.2 is installed here.
+- **Decision.**
+  - **Keep one script for all versions** and handle the differences at runtime:
+    - Open DeviceHub.app if it exists (Xcode 27+), otherwise Simulator.app (Xcode 26 and older).
+    - If `simctl` doesn't report `lastUsedAt`, list simulators unsorted instead of failing.
+  - **Warn on Intel Macs** (`sysctl hw.optional.arm64` ≠ 1). InjectionIII's standalone mode only works on Apple Silicon, and Xcode 26 still runs on Intel. The fix there is to open InjectionIII.app and select the project, which the script explains instead of failing silently.
+- **Rejected.**
+  - Separate scripts per Xcode version: duplication.
+  - Starting InjectionIII.app automatically on Intel: untested, and it needs a project selection in its GUI.
+- **Consequences.** Xcode 26 support rests on review, simulation and InjectionIII's release notes, not on a real Xcode 26 run. Recorded in `PROGRESS.md` under "Not verified directly".
+
+## D14. Make it a global `hotreload` command that works with any project
+**Date:** 2026-12-05
+- **Context.** The user wanted the tool to work with any project, not live inside ShopRx.
+- **Decision.**
+  - **Location.** The tool lives in `~/Developer/hotreload`. `install.sh` symlinks `~/.local/bin/hotreload` to it (already on the user's `PATH`). The script finds its real folder through the symlink so it can locate `AutoReload.m`.
+  - **Project.** The current folder, or the nearest parent with a `.xcworkspace` or `.xcodeproj`, or `--project`.
+  - **Container.** The `.xcworkspace` is preferred (CocoaPods). If there are several, the script asks.
+  - **Scheme.** `xcodebuild -list -json`. A single scheme is used directly. Otherwise the script asks, offering the scheme named like the project first and `Pods-*` schemes last.
+  - **App target and settings.** From `-showBuildSettings -json`, the target with `WRAPPER_EXTENSION=app`. It provides the bundle ID, app path, build logs folder (from `BUILD_DIR`) and the target's `SwiftFileList`.
+  - **D5's file check** now uses the target's `<Module>.SwiftFileList` (exact sources, any folder layout, only files inside the project folder) instead of `ShopRx/**/*.swift`.
+  - **Settings priority:** flags, then env vars, then a per-project `.hotreload` file (`KEY=VALUE`, parsed, never run as code), then auto-detection. After an interactive choice the script prints the line to add to `.hotreload`.
+  - **Early warning** if the project is somewhere InjectionIII ignores (`~/Library`, `/tmp`, hidden folders).
+- **Also changed in `AutoReload.m`.** SwiftUI hosting screens (any class whose name contains `UIHostingController`) are skipped with a message instead of being blanked. Other projects may use SwiftUI.
+- **Rejected alternatives.**
+  - Keeping a copy in every project: duplication.
+  - Homebrew tap: more setup than needed for one user.
+  - Xcode scheme pre-actions: they'd change the project.
+  - Running `.hotreload` as shell code: unsafe and unnecessary.
+- **Consequences.**
+  - **ShopRx no longer contains `tools/hotreload/`.** Its README points to the command instead.
+  - **RxSwift-specific behaviour (D7) stays.** It switches itself off in projects without RxSwift.

@@ -1,0 +1,209 @@
+# Hot Reload: Progress Log
+
+`hotreload`: hot reload for **any iOS app** with [InjectionIII](https://github.com/johnno1962/InjectionIII),
+run as one command, **without adding anything to the project**. It was built first inside the
+ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload` as a global tool (step 9).
+
+- **Started:** 2026-12-05
+- **Status:** ✅ Working and tested. Not committed yet.
+- **User guide:** [`HOT_RELOAD.md`](HOT_RELOAD.md)
+- **Why things are done this way:** [`DECISIONS.md`](DECISIONS.md)
+
+---
+
+## Current state
+
+| Item | State |
+|---|---|
+| Hot reload of a view controller change | ✅ Tested (Home background colour changed live, then changed back) |
+| Hot reload of a view model change | ✅ Tested (`ProfileViewModel` "About" text: 1.0 → 2.2 → 3.0) |
+| Old Rx bindings disposed on reload | ✅ Tested (log shows `(old Rx bindings disposed)`) |
+| Automatic simulator selection | ✅ One open: tested for real. Several open: tested with fake data (answers 2, Enter, invalid, Ctrl-D). None open: tested with fake data only. |
+| `r` restart, `q` quit | ✅ Tested with `expect` |
+| Automatic restart after a crash | ✅ Tested (forced crash with `SIGSEGV`) |
+| Crash-loop guard (10 s) | ✅ Tested |
+| Build error during restart → script keeps running | ✅ Tested |
+| Restart rebuild time (1 file changed) | ~7 s |
+| Works with any project (`hotreload` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
+| SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
+| `.hotreload` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
+| Tool folder under git | ❌ `~/Developer/hotreload` isn't a git repo (yet) |
+
+### Files
+
+| File | Purpose |
+|---|---|
+| `~/Developer/hotreload/hotreload.sh` | The `hotreload` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
+| `~/Developer/hotreload/AutoReload.m` | Helper dylib (not part of any app). After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen; it skips SwiftUI screens. |
+| `~/Developer/hotreload/install.sh` | Creates or removes the `~/.local/bin/hotreload` symlink and runs `setup` |
+| `~/Developer/hotreload/README.md` | Tool overview: install, use, keys, files, requirements |
+| `~/Developer/hotreload/HOT_RELOAD.md` | Full user guide |
+| `~/Developer/hotreload/PROGRESS.md` | This file |
+| `~/Developer/hotreload/DECISIONS.md` | Design decisions and rejected alternatives |
+| ShopRx `README.md` | "Hot reload (optional)" section: run `hotreload` in the project folder |
+
+Also created by the command:
+- `~/.local/bin/hotreload`: symlink to `hotreload.sh` (made by `install.sh`)
+- `~/Library/Caches/InjectionIII-cli/5.2.1RC5/InjectionIII.app`: the downloaded release
+- `~/Library/Caches/InjectionIII-cli/AutoReload.dylib`: the compiled helper
+
+### Environment it was built and tested on
+
+| | |
+|---|---|
+| Xcode | 27.2 (27B52). It has no Simulator.app; simulators are shown in `DeviceHub.app` |
+| Simulators | iPhone 17 (iOS 26.2) for tests; your iPhone 17 (iOS 27.2) was left alone |
+| InjectionIII | 5.2.1RC5 (GitHub release) |
+| Shell | macOS `/bin/bash` 3.2 |
+| Project path | Contains spaces (`IOS App/Test space`). Works. |
+
+---
+
+## Timeline
+
+### 1. Research
+- Read InjectionIII's README and the runtime source (the `HotReloading` package it bundles).
+- Key findings:
+  - **The `iOSInjection.bundle` can run "standalone".** If it can't connect to InjectionIII.app, it watches files and recompiles inside the simulator itself.
+  - **Since Xcode 16.3, compile commands are only logged with `EMIT_FRONTEND_COMMAND_LINES=YES`.** InjectionIII reads them from `.xcactivitylog` files.
+  - **Methods of structs and `final` classes need `-Xlinker -interposable`** to be replaced.
+  - **InjectionIII doesn't redraw the screen itself.** It calls `@objc func injected()` if a class has one, and always posts `INJECTION_BUNDLE_NOTIFICATION`.
+  - **The file watcher has quirks:**
+    - The first file event after a launch is used to find the build log.
+    - Changes are ignored while the app isn't active.
+    - Paths under `~/Library` and hidden folders are ignored.
+
+### 2. First version of `hotreload.sh`
+- Download the release, build with the injection settings passed on the command line, then launch with `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` in standalone mode.
+- Problems hit and fixed:
+
+| Problem | Cause | Fix |
+|---|---|---|
+| `Unable to find application named 'Simulator'` | Xcode 27 has no Simulator.app | Opening the window became best-effort; later the script uses DeviceHub.app |
+| First save did nothing | The watcher uses the first event to find the build log | Documented: save again |
+| `Could not locate compile command` | The build compiled nothing, so its log had no compile commands | Check the log after the build; if needed, touch the sources and build again |
+
+- Verified: Home `collectionView.backgroundColor` changed to mint live, then back to `.clear` with a second injection.
+
+### 3. Documentation
+- Wrote `HOT_RELOAD.md` in the project root, covering requirements, quick start, commands, what can and can't be hot reloaded, how it works, troubleshooting, removal and limitations. It was later moved into `tools/hotreload/`.
+- The ShopRx app `README.md` got a "Hot reload (optional)" section linking to the guide.
+- Later, the app README was moved into `tools/hotreload/` too. It was put back in the project root, and `tools/hotreload/README.md` became a hot reload overview (quick start, keys, files, requirements) that links to `HOT_RELOAD.md`, `PROGRESS.md` and `DECISIONS.md`.
+- Clarified for the user: **don't** build or run from Xcode; only run the script.
+
+### 4. Bug: view model changes didn't show
+- **Report:** changing the "About ShopRx" text (`Version 1.0`) in `ProfileViewModel` didn't update.
+- **Cause:**
+  - Re-running `viewDidLoad()` added a second set of Rx bindings, and the old set stayed alive in `disposeBag`, which is a `let`.
+  - `selectionRelay` survives the reload, so the **old** closure ran first and showed the old alert.
+  - UIKit then ignored the new alert, because one was already on screen.
+- **Fix:** before re-binding, `AutoReload.m` puts a new `RxSwift.DisposeBag` into the view controller's `disposeBag` ivar. It creates the bag through RxSwift's exported Swift symbols at runtime. Releasing the old bag disposes the old bindings.
+- **Follow-up fix:**
+  - `__attribute__((swift_self))` isn't a clang attribute and was silently ignored, so the metadata would have gone in the wrong register.
+  - Changed it to `swift_context` (LLVM `swiftself`), and the helper is now built with `-Werror`.
+- **Test:**
+  - A throwaway probe dylib, triggered by Darwin notifications, switched to the Profile tab, "tapped" About and printed the alert text.
+  - Results: `Version 1.0` before the edit, `Version 2.2` after injection, `Version 3.0` after a further edit.
+- **Test-environment lessons:**
+  - Projects under `/tmp` don't work: it's a symlink, so the paths don't match the build log.
+  - Projects under `~/Library` don't work: the watcher ignores that folder.
+  - Tests now use a temporary copy in `~/hotreload-selftest`, which is deleted afterwards.
+
+### 5. Automatic simulator selection
+- **Order:**
+  1. `SIM_ID`, if set.
+  2. The single booted simulator.
+  3. If several are booted: a picker sorted by `lastUsedAt`, or the most recently used one when there's no terminal to ask in.
+  4. If none is booted: boot the most recently used iPhone and open DeviceHub.app (Xcode 27) or Simulator.app (older Xcode).
+- **Fixed during testing:** pressing Ctrl-D at the picker made `set -e` exit silently. It now falls back to choice 1.
+- **Tested:**
+  - One simulator open: for real.
+  - Several open: with fake data, answers 2, Enter, invalid and Ctrl-D, using `expect`.
+  - None open: with faked `simctl`.
+
+### 6. Structural changes: analysis
+- Explained what hot reloads live:
+  - adding, removing or reordering views in `setupUI()`
+  - constraints
+  - view model logic
+- And what needs a restart:
+  - adding or removing stored properties
+  - changed initial values
+  - `lazy var` layouts
+  - custom view and cell `init`
+  - new files
+- Concluded that modifying InjectionIII can't fix the restart cases safely (see D9 in `DECISIONS.md`).
+
+### 7. Hot restart (options 1 and 2)
+- **`r` key:** stop the app, rebuild only the changed files, reinstall and relaunch.
+- **`q` key and Ctrl-C:** stop the app and exit.
+- **Crash watch:**
+  - If the app stops on its own, it's rebuilt and relaunched automatically.
+  - If it stops within `CRASH_WINDOW` seconds (default 10) of launching, it isn't restarted, to avoid a crash loop.
+- **Build failures don't exit the script.** It waits for `r`.
+- **The compile command check now works per file across all build logs**, and touches only the files that are missing.
+- **Test:** a 9-step `expect` scenario passed, covering launch, injection, `r`, injection after the restart, crash then automatic restart, crash-loop guard, build error, fix then `r`, and `q`.
+- `HOT_RELOAD.md` updated with a "Keys while it runs" section, a new option and new troubleshooting rows.
+
+### 8. Xcode 26 compatibility check
+- Only Xcode 27.2 is installed, so Xcode 26 itself couldn't be run.
+- **Checked:**
+  - **InjectionIII 5.2.1RC5 is built with Xcode 26.1.1**, according to its release notes.
+  - **Simulator window:** with a simulated Xcode 26 layout (no DeviceHub), the script falls back to `Simulator.app` and passes `-CurrentDeviceUDID`.
+  - **`simctl` JSON without `lastUsedAt`** (possible with older CoreSimulator): nothing breaks, but the "most recently used" ordering is lost.
+  - **The rest is the same in Xcode 26:** `EMIT_FRONTEND_COMMAND_LINES`, `-interposable`, `simctl launch --console-pty`, `ShopRx.debug.dylib` and the build settings keys.
+- **Fixed:**
+  - Runtime labels such as `iOS-27-2-iPhone19-4` were shown as "iOS 27.2.iPhone19.4". They now show "iOS 27.2".
+- **Added:**
+  - An Intel Mac warning (`check_mac`, using `sysctl hw.optional.arm64`). InjectionIII's standalone mode only works on Apple Silicon, and Xcode 26 still supports Intel.
+- Documented in `HOT_RELOAD.md` → Requirements → "Xcode versions".
+
+### 9. Global `hotreload` command for any project
+- **Moved** the tool from ShopRx's `tools/hotreload/` to `~/Developer/hotreload`. `install.sh` links `~/.local/bin/hotreload`.
+- **Made it generic** (D14):
+  - **Project:** found from the current folder or a parent, or `--project`. A `.xcworkspace` is preferred.
+  - **Scheme:** `xcodebuild -list -json`, asking if there are several.
+  - **App target:** the one with `WRAPPER_EXTENSION=app`.
+  - **Bundle ID, app path and logs folder:** from the build settings.
+  - **Source list:** the target's `SwiftFileList`.
+  - **Overrides:** flags `--project`, `--scheme`, `--sim`, `--configuration`, and a per-project `.hotreload` file.
+  - **Early warnings:** if the project is in a location InjectionIII ignores.
+- **Helper:** SwiftUI hosting screens are skipped with a message instead of being blanked.
+- **Tests** (`expect`, on temporary copies and another simulator, all deleted afterwards):
+
+| Project | Steps | Result |
+|---|---|---|
+| ShopRx copy, run from `ShopRx/Scenes` (a subfolder) | found project in parent, scheme, target, bundle ID → launch → hot reload with `(old Rx bindings disposed)` → `r` → `q` | ✅ all passed |
+| New `HelloApp` (UIKit tab + SwiftUI tab, no RxSwift), run from `~` with `--project` | auto-detect → launch → UIKit hot reload (no Rx reset, as expected) → switch to the SwiftUI tab via code + `r` → SwiftUI save shows the guard message and the app keeps running → `q` | ✅ all passed |
+| `.hotreload` parser / no project found | quotes, spaces, comments, unknown key warning, no trailing newline; clear error outside a project | ✅ |
+
+- **ShopRx cleanup:** `tools/hotreload/` was removed (a staged deletion; the files remain in commit `0f140b5`). Its README now says to run `hotreload`.
+
+---
+
+## Known limitations
+
+- **Simulator only.** Real devices need code in the app.
+- **The first save after each launch may be skipped.** That's InjectionIII's watcher behaviour.
+- **Changes that still need a restart (`r`):** stored property changes, initial values, `lazy var` layouts, cell and custom view `init`, new or renamed files, new methods on non-final classes.
+- **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
+- **After a restart the app opens on Home.** Your place in the app isn't kept.
+- **Any stop the script didn't cause counts as a crash.** Swiping the app away also triggers a restart.
+- **Expected warnings in the log:** "-interposable linker flag" and "implemented in both". Both are harmless.
+
+## Not verified directly (based on how it works)
+- `.xcworkspace` projects (CocoaPods/Tuist) and projects with several app schemes. The code paths exist, but no such project was available to test.
+- Running under a real Xcode 26 install (only Xcode 27.2 is on this Mac). Checked by review and simulation; see step 8.
+- Hot reload on an Intel Mac with InjectionIII.app running. Only the warning was tested.
+- The individual "needs restart" cases in `HOT_RELOAD.md` §5 (cells, `lazy var collectionView` layout, initial values) weren't run one by one.
+- The "no simulator open → boot and open DeviceHub" path was tested with faked `simctl` only.
+
+## Open items / possible next steps
+- [ ] Commit the ShopRx changes (removal of `tools/hotreload/`, README). Not requested yet.
+- [ ] Optional: make `~/Developer/hotreload` a git repo (and share it, or make a Homebrew tap later).
+- [ ] Optional: restart automatically when a `.swift` file is added, renamed or deleted (offered, not built).
+- [ ] Optional: live SwiftUI refresh without packages (experiment: reload the hosting controller's view).
+- [ ] **Option 3: automatic restart on structural changes.** Detect added or removed stored properties on save. Not built; it would be a heuristic, so it could restart when it didn't need to.
+- [ ] Optional: keep the current screen across a restart. This would need code in the app.
+- [ ] Optional app-side tweak so Home layout changes hot reload: `collectionView.setCollectionViewLayout(makeLayout(), animated: false)` in `setupUI()`.
+- [ ] If a future Xcode breaks InjectionIII, evaluate [InjectionNext](https://github.com/johnno1962/InjectionNext).

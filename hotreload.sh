@@ -1,0 +1,570 @@
+#!/usr/bin/env bash
+# hotreload: hot reload any iOS app in the Simulator with InjectionIII,
+# without adding anything to the project.
+#
+#   cd MyApp && hotreload            build, launch with hot reload, stream logs
+#   hotreload launch                 relaunch the last build (no rebuild)
+#   hotreload setup                  only download InjectionIII + build the helper
+#   hotreload --help                 all options
+#
+# While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
+# If the app stops on its own (e.g. a crash), it is rebuilt and relaunched.
+#
+# How it works:
+#   1. Finds the .xcworkspace / .xcodeproj in the current folder (or a parent),
+#      the app scheme, and the app target's bundle id from its build settings.
+#   2. Builds with xcodebuild, passing the settings injection needs on the
+#      command line (the project file is never edited):
+#        EMIT_FRONTEND_COMMAND_LINES=YES  (InjectionIII reads compile commands from the build log)
+#        OTHER_LDFLAGS += -Xlinker -interposable  (lets struct/final methods be replaced)
+#   3. Launches the app with DYLD_INSERT_LIBRARIES set to InjectionIII's
+#      iOSInjection bundle and the AutoReload helper. You don't need
+#      `Bundle(path:).load()` in your code, and you don't need to open InjectionIII.app:
+#      the bundle runs in "standalone" mode, watching files and recompiling
+#      inside the simulator.
+#   4. Edit a .swift file in any editor and save: the change is injected and the
+#      visible screen is rebuilt.
+#
+# Settings, highest priority first: command-line flags, environment variables,
+# a `.hotreload` file in the project folder (KEY=VALUE lines), auto-detection.
+set -euo pipefail
+
+log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
+err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
+die() { err "$*"; exit 1; }
+
+usage() {
+    cat <<'EOF'
+hotreload: hot reload an iOS app in the Simulator with InjectionIII (no project changes)
+
+Usage:  hotreload [run|launch|setup] [options]
+
+Commands:
+  run       (default) build, install and launch with hot reload
+  launch    reinstall and relaunch the last build, without building
+  setup     only download InjectionIII and build the helper
+
+Options:
+  -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
+  -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
+      --sim UDID            simulator to run on (default: the open one, or ask)
+  -c, --configuration NAME  build configuration (default: Debug)
+  -h, --help                show this help
+
+While it runs:  r = restart app (rebuild changed files)   q = quit
+
+Environment variables: SCHEME, SIM_ID, CONFIGURATION, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION.
+Project defaults: a `.hotreload` file in the project folder with lines like
+  SCHEME=MyApp
+  CONTAINER=MyApp.xcworkspace
+  SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
+  CONFIGURATION=Debug
+EOF
+}
+
+# The command is usually a symlink (e.g. ~/.local/bin/hotreload): find the real folder.
+resolve_dir() {
+    local path="$1" dir
+    while [[ -L "$path" ]]; do
+        dir="$(cd "$(dirname "$path")" && pwd)"
+        path="$(readlink "$path")"
+        [[ "$path" == /* ]] || path="$dir/$path"
+    done
+    cd "$(dirname "$path")" && pwd
+}
+TOOL_DIR="$(resolve_dir "${BASH_SOURCE[0]}")"
+
+# MARK: - Arguments
+
+COMMAND="run"
+ARG_PROJECT="" ARG_SCHEME="" ARG_SIM="" ARG_CONFIGURATION=""
+while (( $# )); do
+    case "$1" in
+        run|launch|setup)   COMMAND="$1" ;;
+        -p|--project)       ARG_PROJECT="${2:?--project needs a path}"; shift ;;
+        -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
+        --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
+        -c|--configuration) ARG_CONFIGURATION="${2:?--configuration needs a name}"; shift ;;
+        -h|--help)          usage; exit 0 ;;
+        *)                  die "Unknown argument: $1 (see hotreload --help)" ;;
+    esac
+    shift
+done
+
+INJECTION_VERSION="${INJECTION_VERSION:-5.2.1RC5}"
+CACHE_DIR="$HOME/Library/Caches/InjectionIII-cli"
+if [[ -z "${INJECTION_APP:-}" ]]; then
+    if [[ -d /Applications/InjectionIII.app ]]; then
+        INJECTION_APP=/Applications/InjectionIII.app
+    else
+        INJECTION_APP="$CACHE_DIR/$INJECTION_VERSION/InjectionIII.app"
+    fi
+fi
+INJECTION_LIB="$INJECTION_APP/Contents/Resources/iOSInjection.bundle/iOSInjection"
+HELPER_LIB="$CACHE_DIR/AutoReload.dylib"
+DERIVED_DATA="$HOME/Library/Developer/Xcode/DerivedData"
+
+# MARK: - Small helpers
+
+# Asks the user to pick one of several items. Sets PICKED to the chosen index.
+#   $1 = question, $2 = default index, rest = labels
+PICKED=0
+choose() {
+    local question="$1" default="$2"; shift 2
+    local labels=("$@") i choice
+    log "$question"
+    for i in "${!labels[@]}"; do
+        printf '   %d) %s\n' $((i + 1)) "${labels[$i]}"
+    done
+    read -r -p "   Choose [$((default + 1))]: " choice || true
+    choice="${choice:-$((default + 1))}"
+    [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#labels[@]} )) \
+        || die "Invalid choice: $choice"
+    PICKED=$((choice - 1))
+}
+
+is_interactive() { [[ -t 0 && -t 1 ]]; }
+
+# MARK: - InjectionIII + helper
+
+# InjectionIII's standalone mode (used here, with no InjectionIII.app running)
+# only works on Apple Silicon. hw.optional.arm64 is 1 on Apple Silicon even when
+# the shell runs under Rosetta.
+check_mac() {
+    if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != "1" ]]; then
+        err "This is an Intel Mac. InjectionIII's standalone mode only works on Apple Silicon."
+        err "Open $INJECTION_APP and choose the project folder in its menu before saving files,"
+        err "otherwise the app launches but changes won't be injected."
+    fi
+}
+
+ensure_injection() {
+    if [[ -f "$INJECTION_LIB" ]]; then return; fi
+    log "Downloading InjectionIII $INJECTION_VERSION → $(dirname "$INJECTION_APP")"
+    local dest; dest="$(dirname "$INJECTION_APP")"
+    mkdir -p "$dest"
+    local zip="$dest/InjectionIII.app.zip"
+    curl -fL --progress-bar -o "$zip" \
+        "https://github.com/johnno1962/InjectionIII/releases/download/$INJECTION_VERSION/InjectionIII.app.zip"
+    ditto -x -k "$zip" "$dest"
+    rm -f "$zip"
+    [[ -f "$INJECTION_LIB" ]] || die "iOSInjection bundle not found in $INJECTION_APP"
+}
+
+ensure_helper() {
+    local src="$TOOL_DIR/AutoReload.m"
+    if [[ -f "$HELPER_LIB" && "$HELPER_LIB" -nt "$src" ]]; then return; fi
+    log "Building AutoReload helper"
+    mkdir -p "$CACHE_DIR"
+    xcrun -sdk iphonesimulator clang -fobjc-arc -dynamiclib -Werror \
+        -arch arm64 -arch x86_64 -mios-simulator-version-min=15.0 \
+        -framework UIKit -framework Foundation \
+        -install_name @rpath/AutoReload.dylib \
+        -o "$HELPER_LIB" "$src"
+}
+
+# MARK: - Project
+
+PROJECT_DIR="" CONTAINER="" CONTAINER_ARGS=() SCHEME_NAME="" CONFIG_NAME=""
+FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION=""
+
+# Finds the folder holding the .xcworkspace / .xcodeproj: --project, else the
+# current folder or the nearest parent that has one.
+find_project_dir() {
+    local dir="${ARG_PROJECT:-$PWD}"
+    if [[ "$dir" == *.xcodeproj || "$dir" == *.xcworkspace ]]; then
+        CONTAINER="$(cd "$dir" && pwd -P)"
+        dir="$(dirname "$CONTAINER")"
+    fi
+    [[ -d "$dir" ]] || die "Not a folder: $dir"
+    dir="$(cd "$dir" && pwd -P)"
+    while [[ "$dir" != "/" ]]; do
+        if compgen -G "$dir/*.xcworkspace" >/dev/null || compgen -G "$dir/*.xcodeproj" >/dev/null; then
+            PROJECT_DIR="$dir"
+            return
+        fi
+        [[ -n "$ARG_PROJECT" ]] && break
+        dir="$(dirname "$dir")"
+    done
+    die "No .xcodeproj or .xcworkspace found in ${ARG_PROJECT:-$PWD} or its parent folders. Run hotreload inside your project folder, or pass --project."
+}
+
+# Reads KEY=VALUE lines from <project>/.hotreload (no shell code is run).
+load_project_file() {
+    local file="$PROJECT_DIR/.hotreload" key value
+    [[ -f "$file" ]] || return 0
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+        key="$(tr -d '[:space:]' <<<"$key")"
+        value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        value="${value%\"}"; value="${value#\"}"
+        case "$key" in
+            SCHEME)        FILE_SCHEME="$value" ;;
+            CONTAINER)     FILE_CONTAINER="$value" ;;
+            SIM_ID)        FILE_SIM_ID="$value" ;;
+            CONFIGURATION) FILE_CONFIGURATION="$value" ;;
+            ''|\#*)        ;;
+            *)             err "Ignoring unknown key in .hotreload: $key" ;;
+        esac
+    done < "$file"
+    log "Using settings from $file"
+}
+
+# InjectionIII's file watcher ignores some locations; warn early.
+check_project_location() {
+    case "$PROJECT_DIR/" in
+        "$HOME/Library/"*|/tmp/*|/private/tmp/*|/private/var/*|*/.*/*)
+            err "InjectionIII ignores files under ~/Library, /tmp and hidden folders, so saves in"
+            err "$PROJECT_DIR won't be injected. Move the project to a normal folder (e.g. ~/Developer)." ;;
+    esac
+}
+
+# Picks the .xcworkspace (preferred, e.g. CocoaPods) or .xcodeproj.
+choose_container() {
+    local candidates=() labels=() c
+    if [[ -z "$CONTAINER" && -n "$FILE_CONTAINER" ]]; then
+        CONTAINER="$PROJECT_DIR/$FILE_CONTAINER"
+        [[ -e "$CONTAINER" ]] || die ".hotreload: CONTAINER not found: $CONTAINER"
+    fi
+    if [[ -z "$CONTAINER" ]]; then
+        for c in "$PROJECT_DIR"/*.xcworkspace; do [[ -e "$c" ]] && candidates+=("$c"); done
+        if (( ${#candidates[@]} == 0 )); then
+            for c in "$PROJECT_DIR"/*.xcodeproj; do [[ -e "$c" ]] && candidates+=("$c"); done
+        fi
+        if (( ${#candidates[@]} == 1 )); then
+            CONTAINER="${candidates[0]}"
+        elif is_interactive; then
+            for c in "${candidates[@]}"; do labels+=("$(basename "$c")"); done
+            choose "Several projects/workspaces found. Which one?" 0 "${labels[@]}"
+            CONTAINER="${candidates[$PICKED]}"
+            log "Tip: add CONTAINER=$(basename "$CONTAINER") to $PROJECT_DIR/.hotreload to skip this question."
+        else
+            die "Several projects/workspaces in $PROJECT_DIR. Use --project or CONTAINER= in .hotreload."
+        fi
+    fi
+    if [[ "$CONTAINER" == *.xcworkspace ]]; then
+        CONTAINER_ARGS=(-workspace "$CONTAINER")
+    else
+        CONTAINER_ARGS=(-project "$CONTAINER")
+    fi
+}
+
+# Picks the scheme: --scheme, SCHEME, .hotreload, the only one, or ask
+# (the scheme named like the project is offered first).
+choose_scheme() {
+    SCHEME_NAME="${ARG_SCHEME:-${SCHEME:-$FILE_SCHEME}}"
+    [[ -n "$SCHEME_NAME" ]] && return 0
+    local schemes=() line base
+    base="$(basename "${CONTAINER%.*}")"
+    while IFS= read -r line; do [[ -n "$line" ]] && schemes+=("$line"); done < <(
+        xcodebuild -list -json "${CONTAINER_ARGS[@]}" 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    info = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+schemes = (info.get("workspace") or info.get("project") or {}).get("schemes", [])
+base = sys.argv[1]
+# The scheme named like the project first, then the rest; CocoaPods schemes last.
+schemes.sort(key=lambda s: (s != base, s.startswith("Pods-"), s.lower()))
+print("\n".join(schemes))
+' "$base" || true)
+    (( ${#schemes[@]} > 0 )) || die "No schemes found in $(basename "$CONTAINER"). Open it in Xcode once (or share a scheme) and try again."
+    if (( ${#schemes[@]} == 1 )) || ! is_interactive; then
+        SCHEME_NAME="${schemes[0]}"
+        (( ${#schemes[@]} == 1 )) || log "Several schemes; using $SCHEME_NAME (use --scheme to choose)."
+    else
+        choose "Which scheme should be built?" 0 "${schemes[@]}"
+        SCHEME_NAME="${schemes[$PICKED]}"
+        log "Tip: add SCHEME=$SCHEME_NAME to $PROJECT_DIR/.hotreload to skip this question."
+    fi
+}
+
+# Reads the app target's build settings: built app path, bundle id, build logs
+# folder and the target's Swift file list.
+APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LIST_GLOB="" TARGET_NAME=""
+load_build_settings() {
+    local key value
+    while IFS='=' read -r key value; do
+        case "$key" in
+            APP_PATH)  APP_PATH="$value" ;;
+            BUNDLE_ID) BUNDLE_ID="$value" ;;
+            LOGS_DIR)  LOGS_DIR="$value" ;;
+            FILE_LIST) SWIFT_FILE_LIST_GLOB="$value" ;;
+            TARGET)    TARGET_NAME="$value" ;;
+            ERROR)     die "$value" ;;
+        esac
+    done < <(xcodebuild "${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" -configuration "$CONFIG_NAME" \
+                 -destination "id=$SIM_ID" -showBuildSettings -json 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    targets = json.load(sys.stdin)
+except ValueError:
+    print("ERROR=Could not read build settings for scheme %s (does it exist?)." % sys.argv[1]); sys.exit()
+apps = [t for t in targets if t["buildSettings"].get("WRAPPER_EXTENSION") == "app"]
+if not apps:
+    print("ERROR=Scheme %s does not build an app. Choose the app scheme with --scheme." % sys.argv[1]); sys.exit()
+b = apps[0]["buildSettings"]
+if "iphonesimulator" not in b.get("SUPPORTED_PLATFORMS", ""):
+    print("ERROR=Target %s does not support the iOS Simulator." % apps[0]["target"]); sys.exit()
+print("APP_PATH=%s/%s" % (b["TARGET_BUILD_DIR"], b["WRAPPER_NAME"]))
+print("BUNDLE_ID=%s" % b["PRODUCT_BUNDLE_IDENTIFIER"])
+print("LOGS_DIR=%s/Logs/Build" % b["BUILD_DIR"].rsplit("/Build/Products", 1)[0])
+print("FILE_LIST=%s/*/%s.SwiftFileList" % (b["OBJECT_FILE_DIR_normal"], b.get("PRODUCT_MODULE_NAME") or apps[0]["target"]))
+print("TARGET=%s" % apps[0]["target"])
+' "$SCHEME_NAME")
+    [[ -n "$APP_PATH" && -n "$BUNDLE_ID" ]] || die "Could not read build settings for scheme $SCHEME_NAME."
+    log "Project: $(basename "$CONTAINER") · scheme $SCHEME_NAME · target $TARGET_NAME · $BUNDLE_ID"
+}
+
+# MARK: - Simulator
+
+# Lists simulators as "udid|name (iOS x.y)", most recently used first.
+#   $1 = booted  → only simulators that are running now
+#   $1 = iphones → every available iPhone simulator
+list_simulators() {
+    xcrun simctl list devices available -j | /usr/bin/python3 -c '
+import json, re, sys
+mode = sys.argv[1]
+rows = []
+for runtime, devices in json.load(sys.stdin)["devices"].items():
+    # com.apple.CoreSimulator.SimRuntime.iOS-26-2 (or iOS-27-2-iPhone19-4) → iOS 26.2
+    m = re.search(r"SimRuntime\.([A-Za-z]+)-(\d+)-(\d+)", runtime)
+    os_name = "%s %s.%s" % m.groups() if m else runtime.split(".")[-1]
+    for d in devices:
+        if mode == "booted" and d["state"] != "Booted":
+            continue
+        if mode == "iphones" and "iPhone" not in d["deviceTypeIdentifier"]:
+            continue
+        rows.append((d.get("lastUsedAt", ""), d["udid"], "%s (%s)" % (d["name"], os_name)))
+for _, udid, label in sorted(rows, reverse=True):
+    print("%s|%s" % (udid, label))
+' "$1"
+}
+
+# Opens the window that shows simulators: DeviceHub.app in Xcode 27+,
+# Simulator.app in older Xcode versions.
+open_simulator_window() {
+    local developer; developer="$(xcode-select -p)"
+    local app
+    for app in "${developer%/Developer}/Applications/DeviceHub.app" \
+               "$developer/Applications/Simulator.app"; do
+        if [[ -d "$app" ]]; then
+            open "$app" --args -CurrentDeviceUDID "$SIM_ID" 2>/dev/null || true
+            return
+        fi
+    done
+}
+
+# Picks the simulator to run on:
+#   1. --sim / SIM_ID / .hotreload
+#   2. the simulator that is open (booted); if several are, ask which one
+#      (or use the most recently used one when there's no terminal to ask in)
+#   3. otherwise boot the iPhone simulator you used most recently
+ensure_simulator() {
+    local booted=() labels=() line
+    SIM_ID="${ARG_SIM:-${SIM_ID:-$FILE_SIM_ID}}"
+    if [[ -z "$SIM_ID" ]]; then
+        while IFS= read -r line; do booted+=("$line"); done < <(list_simulators booted)
+
+        if (( ${#booted[@]} == 1 )); then
+            SIM_ID="${booted[0]%%|*}"
+        elif (( ${#booted[@]} > 1 )); then
+            if is_interactive; then
+                for line in "${booted[@]}"; do labels+=("${line#*|}"); done
+                choose "Several simulators are open. Which one should the app run on?" 0 "${labels[@]}"
+                SIM_ID="${booted[$PICKED]%%|*}"
+            else
+                SIM_ID="${booted[0]%%|*}"
+                log "Several simulators are open; using the most recently used one (use --sim to choose)."
+            fi
+        fi
+    fi
+
+    if [[ -z "$SIM_ID" ]]; then
+        line="$(list_simulators iphones | head -1)"
+        [[ -n "$line" ]] || die "No iPhone simulator found. Install one in Xcode › Settings › Components."
+        SIM_ID="${line%%|*}"
+    fi
+
+    if ! xcrun simctl list devices booted | grep -q "$SIM_ID"; then
+        log "Booting $(xcrun simctl list devices | grep "$SIM_ID" | sed -E 's/^ +//; s/ \(Shutdown\)//')"
+        xcrun simctl boot "$SIM_ID" 2>/dev/null || true
+        open_simulator_window
+    fi
+    xcrun simctl bootstatus "$SIM_ID" -b >/dev/null
+    log "Simulator: $(xcrun simctl list devices | grep "$SIM_ID" | sed -E 's/^ +//')"
+}
+
+# MARK: - Build
+
+xcodebuild_run() {
+    local args=("${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" -configuration "$CONFIG_NAME"
+                -destination "id=$SIM_ID"
+                EMIT_FRONTEND_COMMAND_LINES=YES
+                'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable')
+    if command -v xcbeautify >/dev/null; then
+        xcodebuild "${args[@]}" build | xcbeautify --quieter
+    else
+        xcodebuild "${args[@]}" build -quiet
+    fi
+}
+
+# Prints the app target's .swift files (inside the project folder) whose compile
+# command is in none of the build logs. InjectionIII can only recompile a file
+# it finds there, and a build only logs the files it actually compiled.
+files_missing_compile_commands() {
+    local file_list logged
+    file_list="$(compgen -G "$SWIFT_FILE_LIST_GLOB" | head -1 || true)"
+    [[ -n "$file_list" ]] || return 0
+    logged="$(for f in "$LOGS_DIR"/*.xcactivitylog; do
+                  [[ -f "$f" ]] && gunzip -c "$f" 2>/dev/null
+              done | tr '\r' '\n' \
+                   | grep -aoE -- '-primary-file ([^ \\]|\\.)+' \
+                   | sed -E 's/^-primary-file //; s/\\(.)/\1/g' | sort -u || true)"
+    sed -E 's/\\(.)/\1/g' "$file_list" | grep -F "$PROJECT_DIR/" \
+        | grep -Fxv -f <(printf '%s\n' "$logged") || true
+}
+
+# Builds the app. Returns non-zero (instead of exiting) when the build fails, so
+# a restart can wait for you to fix the code.
+build_app() {
+    log "Building $SCHEME_NAME ($CONFIG_NAME) with injection flags"
+    xcodebuild_run || return 1
+    local missing count
+    missing="$(files_missing_compile_commands)"
+    if [[ -n "$missing" ]]; then
+        count="$(wc -l <<<"$missing" | tr -d ' ')"
+        log "Recompiling $count file(s) so InjectionIII can find their compile commands"
+        while IFS= read -r f; do touch "$f"; done <<<"$missing"
+        xcodebuild_run || return 1
+        missing="$(files_missing_compile_commands)"
+        [[ -z "$missing" ]] || err "Still no compile command for: $(tr '\n' ' ' <<<"$missing")"
+    fi
+}
+
+install_app() {
+    [[ -d "$APP_PATH" ]] || { err "Built app not found at $APP_PATH. Run without 'launch' first."; return 1; }
+    log "Installing $(basename "$APP_PATH")"
+    xcrun simctl install "$SIM_ID" "$APP_PATH"
+}
+
+# MARK: - Running the app
+
+APP_PID=""          # pid of `simctl launch --console-pty`; it lives as long as the app
+LAUNCHED_AT=0
+CRASH_WINDOW="${CRASH_WINDOW:-10}"   # an app that stops sooner than this after launch isn't auto-restarted
+
+start_app() {
+    # SIMCTL_CHILD_* variables are passed to the app process inside the simulator.
+    # stdin is /dev/null so the key reader below keeps the terminal.
+    SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$INJECTION_LIB:$HELPER_LIB" \
+    SIMCTL_CHILD_INJECTION_STANDALONE=1 \
+    SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA" \
+    SIMCTL_CHILD_INJECTION_DERIVED_DATA="$DERIVED_DATA" \
+        xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null &
+    APP_PID=$!
+    LAUNCHED_AT=$(date +%s)
+    log "Hot reload on. Save a .swift file to inject.   Keys: r = restart app · q = quit"
+}
+
+stop_app() {
+    if [[ -n "$BUNDLE_ID" ]]; then
+        xcrun simctl terminate "$SIM_ID" "$BUNDLE_ID" 2>/dev/null || true
+    fi
+    if [[ -n "$APP_PID" ]]; then
+        local i
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$APP_PID" 2>/dev/null || break
+            sleep 0.3
+        done
+        kill "$APP_PID" 2>/dev/null || true
+        wait "$APP_PID" 2>/dev/null || true
+        APP_PID=""
+    fi
+}
+
+# Stop the app, rebuild only what changed, reinstall and relaunch.
+restart_app() {
+    stop_app
+    if build_app && install_app; then
+        start_app
+    else
+        err "Build failed. Fix the code, save, then press r."
+    fi
+}
+
+# Watches the keyboard and the app until you quit:
+#   r → restart (rebuild changed files + relaunch)      q → quit
+#   app stopped on its own (e.g. crashed) → restart automatically, unless it
+#   stopped within CRASH_WINDOW seconds of launching (likely a crash on start-up).
+watch_app() {
+    local key interactive=0
+    [[ -t 0 ]] && interactive=1
+    while true; do
+        if (( interactive )); then
+            key=""
+            IFS= read -rsn1 -t 1 key || true
+            case "$key" in
+                r|R) log "Restarting…"; restart_app ;;
+                q|Q) quit ;;
+            esac
+        else
+            sleep 1
+        fi
+
+        if [[ -n "$APP_PID" ]] && ! kill -0 "$APP_PID" 2>/dev/null; then
+            wait "$APP_PID" 2>/dev/null || true
+            APP_PID=""
+            if (( $(date +%s) - LAUNCHED_AT < CRASH_WINDOW )); then
+                err "The app stopped within ${CRASH_WINDOW}s of launching, so it isn't restarted automatically (to avoid a crash loop)."
+                err "Fix the code, save, then press r."
+                (( interactive )) || exit 1
+            else
+                err "The app stopped unexpectedly. Restarting…"
+                restart_app
+            fi
+        fi
+    done
+}
+
+quit() {
+    trap - INT TERM
+    echo
+    log "Stopping"
+    stop_app
+    exit 0
+}
+
+# MARK: - Main
+
+prepare_project() {
+    find_project_dir
+    load_project_file
+    check_project_location
+    choose_container
+    choose_scheme
+    CONFIG_NAME="${ARG_CONFIGURATION:-${CONFIGURATION:-${FILE_CONFIGURATION:-Debug}}}"
+}
+
+trap quit INT TERM
+
+case "$COMMAND" in
+    setup)
+        ensure_injection; ensure_helper; log "Ready: $INJECTION_APP" ;;
+    launch)
+        ensure_injection; ensure_helper; check_mac
+        prepare_project; ensure_simulator; load_build_settings
+        install_app || exit 1
+        start_app; watch_app ;;
+    run)
+        ensure_injection; ensure_helper; check_mac
+        prepare_project; ensure_simulator; load_build_settings
+        stop_app   # a running copy's file watcher would react to the build
+        if build_app && install_app; then
+            start_app
+        else
+            is_interactive || die "Build failed."
+            err "Build failed. Fix the code, save, then press r."
+        fi
+        watch_app ;;
+esac
