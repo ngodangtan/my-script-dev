@@ -1,6 +1,6 @@
 // AutoReload.m: development helper for InjectionIII hot reload.
 //
-// hotreload.sh compiles this into a small simulator dylib and loads it into the
+// hotreload-ios.sh compiles this into a small simulator dylib and loads it into the
 // app with DYLD_INSERT_LIBRARIES, next to InjectionIII's iOSInjection bundle.
 // The app target never links or contains it.
 //

@@ -2,7 +2,7 @@
 
 `hotreload-ios`: hot reload for **any iOS app** with [InjectionIII](https://github.com/johnno1962/InjectionIII),
 run as one command, **without adding anything to the project**. It was built first inside the
-ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload` as a global tool (step 9).
+ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-ios` as a global tool (steps 9–10).
 
 - **Started:** 2026-12-05
 - **Status:** ✅ Working and tested. Not committed yet.
@@ -27,23 +27,23 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload`
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
-| Tool folder under git | ❌ `~/Developer/hotreload` isn't a git repo (yet) |
+| Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
 
 | File | Purpose |
 |---|---|
-| `~/Developer/hotreload/hotreload.sh` | The `hotreload-ios` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
-| `~/Developer/hotreload/AutoReload.m` | Helper dylib (not part of any app). After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen; it skips SwiftUI screens. |
-| `~/Developer/hotreload/install.sh` | Creates or removes the `~/.local/bin/hotreload` symlink and runs `setup` |
-| `~/Developer/hotreload/README.md` | Tool overview: install, use, keys, files, requirements |
-| `~/Developer/hotreload/HOT_RELOAD.md` | Full user guide |
-| `~/Developer/hotreload/PROGRESS.md` | This file |
-| `~/Developer/hotreload/DECISIONS.md` | Design decisions and rejected alternatives |
+| `~/Developer/hotreload-ios/hotreload-ios.sh` | The `hotreload-ios` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
+| `~/Developer/hotreload-ios/AutoReload.m` | Helper dylib (not part of any app). After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen; it skips SwiftUI screens. |
+| `~/Developer/hotreload-ios/install.sh` | Creates or removes the `~/.local/bin/hotreload-ios` symlink and runs `setup` |
+| `~/Developer/hotreload-ios/README.md` | Tool overview: install, use, keys, files, requirements |
+| `~/Developer/hotreload-ios/HOT_RELOAD.md` | Full user guide |
+| `~/Developer/hotreload-ios/PROGRESS.md` | This file |
+| `~/Developer/hotreload-ios/DECISIONS.md` | Design decisions and rejected alternatives |
 | ShopRx `README.md` | "Hot reload (optional)" section: run `hotreload-ios` in the project folder |
 
 Also created by the command:
-- `~/.local/bin/hotreload`: symlink to `hotreload.sh` (made by `install.sh`)
+- `~/.local/bin/hotreload-ios`: symlink to `hotreload-ios.sh` (made by `install.sh`)
 - `~/Library/Caches/InjectionIII-cli/5.2.1RC5/InjectionIII.app`: the downloaded release
 - `~/Library/Caches/InjectionIII-cli/AutoReload.dylib`: the compiled helper
 
@@ -178,7 +178,15 @@ Also created by the command:
 | `.hotreload` parser / no project found | quotes, spaces, comments, unknown key warning, no trailing newline; clear error outside a project | ✅ |
 
 - **ShopRx cleanup:** `tools/hotreload/` was removed (a staged deletion; the files remain in commit `0f140b5`). Its README now says to run `hotreload`.
-- **Renamed** the command to `hotreload-ios` (user request). `install.sh` creates `~/.local/bin/hotreload-ios` and removes the old `hotreload` link if it points to this tool. The folder, the script file `hotreload.sh` and the `.hotreload` settings file keep their names.
+- **Git repo:** the tool folder became a git repo with remote `origin` = `https://github.com/ngodangtan/my-script-dev.git` (pushing needs the user's own GitHub login).
+
+### 10. Rename to `hotreload-ios`
+User request, so the name says which platform it's for.
+- Command `hotreload` → `hotreload-ios` (`~/.local/bin/hotreload-ios`).
+- Folder `~/Developer/hotreload` → `~/Developer/hotreload-ios`; script `hotreload.sh` → `hotreload-ios.sh`.
+- `install.sh` removes an old `hotreload` link if it points to this tool.
+- Kept: the per-project settings file `.hotreload` and the download cache `~/Library/Caches/InjectionIII-cli`.
+- ShopRx README points to the new command and folder.
 
 ---
 
@@ -201,7 +209,8 @@ Also created by the command:
 
 ## Open items / possible next steps
 - [ ] Commit the ShopRx changes (removal of `tools/hotreload/`, README). Not requested yet.
-- [ ] Optional: make `~/Developer/hotreload` a git repo (and share it, or make a Homebrew tap later).
+- [x] Make the tool folder a git repo (done; push from the user's Terminal).
+- [ ] Optional: a Homebrew tap later.
 - [ ] Optional: restart automatically when a `.swift` file is added, renamed or deleted (offered, not built).
 - [ ] Optional: live SwiftUI refresh without packages (experiment: reload the hosting controller's view).
 - [ ] **Option 3: automatic restart on structural changes.** Detect added or removed stored properties on save. Not built; it would be a heuristic, so it could restart when it didn't need to.

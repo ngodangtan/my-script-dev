@@ -182,7 +182,7 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 **Date:** 2026-12-05
 - **Context.** The user wanted the tool to work with any project, not live inside ShopRx.
 - **Decision.**
-  - **Location.** The tool lives in `~/Developer/hotreload`. `install.sh` symlinks `~/.local/bin/hotreload` to it (renamed to `hotreload-ios` later the same day at the user's request, so the name says what platform it's for; `install.sh` removes the old link) (already on the user's `PATH`). The script finds its real folder through the symlink so it can locate `AutoReload.m`.
+  - **Location.** The tool lives in `~/Developer/hotreload`. `install.sh` symlinks `~/.local/bin/hotreload` to it (already on the user's `PATH`). Later the same day, at the user's request, the command, folder and script were renamed to `hotreload-ios`, `~/Developer/hotreload-ios` and `hotreload-ios.sh`, so the name says which platform it's for; `install.sh` removes the old link. The script finds its real folder through the symlink so it can locate `AutoReload.m`.
   - **Project.** The current folder, or the nearest parent with a `.xcworkspace` or `.xcodeproj`, or `--project`.
   - **Container.** The `.xcworkspace` is preferred (CocoaPods). If there are several, the script asks.
   - **Scheme.** `xcodebuild -list -json`. A single scheme is used directly. Otherwise the script asks, offering the scheme named like the project first and `Pods-*` schemes last.

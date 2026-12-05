@@ -9,7 +9,7 @@ It uses [InjectionIII](https://github.com/johnno1962/InjectionIII) **without add
 - no `Bundle(path:).load()` line in the code
 - no changes to build settings or the scheme
 
-A single command does all of it. It lives in `~/Developer/hotreload`, outside your projects.
+A single command does all of it. It lives in `~/Developer/hotreload-ios`, outside your projects.
 
 ---
 
@@ -49,7 +49,7 @@ or for a single run with `DEVELOPER_DIR=/Applications/Xcode-26.app/Contents/Deve
 Install once:
 
 ```bash
-~/Developer/hotreload/install.sh      # creates ~/.local/bin/hotreload, downloads InjectionIII
+~/Developer/hotreload-ios/install.sh      # creates ~/.local/bin/hotreload-ios, downloads InjectionIII
 ```
 
 Then, in **any** iOS project folder (or a subfolder of it):
@@ -261,7 +261,7 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 
 | Piece | What it does |
 |---|---|
-| `hotreload-ios` (`~/Developer/hotreload/hotreload.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
+| `hotreload-ios` (`~/Developer/hotreload-ios/hotreload-ios.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
 | **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionIII reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>If a source file's compile command isn't in any build log, the script touches that file and builds again. |
 | **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionIII's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. |
@@ -310,8 +310,8 @@ SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload-ios
 Nothing is installed into your projects, so removing it is just deleting files:
 
 ```bash
-~/Developer/hotreload/install.sh --uninstall # removes the hotreload-ios command
-rm -rf ~/Developer/hotreload                 # the tool itself
+~/Developer/hotreload-ios/install.sh --uninstall  # removes the hotreload-ios command
+rm -rf ~/Developer/hotreload-ios             # the tool itself
 rm -rf ~/Library/Caches/InjectionIII-cli     # downloaded InjectionIII + compiled helper
 ```
 

@@ -7,7 +7,7 @@ One command, run from the project folder.
 ## Install
 
 ```bash
-~/Developer/hotreload/install.sh
+~/Developer/hotreload-ios/install.sh
 ```
 
 This links `~/.local/bin/hotreload` to this folder (which must be on your `PATH`), downloads
@@ -50,7 +50,7 @@ Per-project defaults can go in a `.hotreload` file (`SCHEME=…`, `CONTAINER=…
 
 | File | What it is |
 |---|---|
-| [`hotreload.sh`](hotreload.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
+| [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs or uninstalls (`--uninstall`) the `hotreload-ios` command |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
@@ -65,6 +65,6 @@ Per-project defaults can go in a `.hotreload` file (`SCHEME=…`, `CONTAINER=…
 ## Remove
 
 ```bash
-~/Developer/hotreload/install.sh --uninstall
-rm -rf ~/Developer/hotreload ~/Library/Caches/InjectionIII-cli
+~/Developer/hotreload-ios/install.sh --uninstall
+rm -rf ~/Developer/hotreload-ios ~/Library/Caches/InjectionIII-cli
 ```
