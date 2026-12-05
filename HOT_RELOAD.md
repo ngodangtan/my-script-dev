@@ -119,9 +119,9 @@ hotreload-ios --help          # all options
 | `--sim UDID` | Simulator to run on (default: the open one, or ask) |
 | `-c, --configuration NAME` | Build configuration (default: `Debug`) |
 
-### Per-project defaults: `.hotreload`
+### Per-project defaults: `.hotreload-ios`
 
-To skip the questions for a project, put a `.hotreload` file in its folder. It's plain
+To skip the questions for a project, put a `.hotreload-ios` file in its folder. It's plain
 `KEY=VALUE` lines, it's never run as code, and the Xcode project isn't touched:
 
 ```
@@ -132,7 +132,7 @@ CONFIGURATION=Debug
 ```
 
 Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
-then `.hotreload`, then auto-detection. After you answer a question, the script prints the line to add.
+then `.hotreload-ios`, then auto-detection. After you answer a question, the script prints the line to add.
 
 ### Keys while it runs
 
@@ -291,7 +291,7 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 | App launches on a simulator you aren't watching | Several simulators are open and the script couldn't ask (e.g. it wasn't run from a terminal). Pick one when asked, or set `SIM_ID` (see section 3). |
 | `No iPhone simulator found` | Install an iOS simulator runtime in Xcode › Settings › Components. |
 | `No .xcodeproj or .xcworkspace found…` | Run `hotreload-ios` inside the project folder (or a subfolder), or pass `--project <path>`. |
-| `Scheme X does not build an app` | The chosen scheme is a framework or test scheme. Use `--scheme <AppScheme>` or `SCHEME=` in `.hotreload`. |
+| `Scheme X does not build an app` | The chosen scheme is a framework or test scheme. Use `--scheme <AppScheme>` or `SCHEME=` in `.hotreload-ios`. |
 | `No schemes found` | Xcode creates schemes when the project is first opened. Open it in Xcode once, or share a scheme. |
 | `InjectionIII ignores files under ~/Library, /tmp and hidden folders…` | Move the project to a normal folder such as `~/Developer` or `~/Desktop`. |
 | SwiftUI screen doesn't update | Expected; see "SwiftUI screens" in section 5. |
@@ -315,7 +315,7 @@ rm -rf ~/Developer/hotreload-ios             # the tool itself
 rm -rf ~/Library/Caches/InjectionIII-cli     # downloaded InjectionIII + compiled helper
 ```
 
-Also delete any `.hotreload` files you created in projects.
+Also delete any `.hotreload-ios` files you created in projects.
 
 ---
 

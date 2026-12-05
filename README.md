@@ -35,7 +35,7 @@ Edit any `.swift` file of the app and save. The visible screen rebuilds with the
 If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`; see `hotreload-ios --help`.
-Per-project defaults can go in a `.hotreload` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`).
+Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
 > the injection settings, and only its launch loads InjectionIII.

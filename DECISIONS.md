@@ -182,20 +182,20 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 **Date:** 2026-12-05
 - **Context.** The user wanted the tool to work with any project, not live inside ShopRx.
 - **Decision.**
-  - **Location.** The tool lives in `~/Developer/hotreload`. `install.sh` symlinks `~/.local/bin/hotreload` to it (already on the user's `PATH`). Later the same day, at the user's request, the command, folder and script were renamed to `hotreload-ios`, `~/Developer/hotreload-ios` and `hotreload-ios.sh`, so the name says which platform it's for; `install.sh` removes the old link. The script finds its real folder through the symlink so it can locate `AutoReload.m`.
+  - **Location.** The tool lives in `~/Developer/hotreload`. `install.sh` symlinks `~/.local/bin/hotreload` to it (already on the user's `PATH`). Later the same day, at the user's request, the command, folder and script were renamed to `hotreload-ios`, `~/Developer/hotreload-ios` and `hotreload-ios.sh`, and the settings file to `.hotreload-ios` (an old `.hotreload` is still read, with a warning), so the name says which platform it's for; `install.sh` removes the old link. The script finds its real folder through the symlink so it can locate `AutoReload.m`.
   - **Project.** The current folder, or the nearest parent with a `.xcworkspace` or `.xcodeproj`, or `--project`.
   - **Container.** The `.xcworkspace` is preferred (CocoaPods). If there are several, the script asks.
   - **Scheme.** `xcodebuild -list -json`. A single scheme is used directly. Otherwise the script asks, offering the scheme named like the project first and `Pods-*` schemes last.
   - **App target and settings.** From `-showBuildSettings -json`, the target with `WRAPPER_EXTENSION=app`. It provides the bundle ID, app path, build logs folder (from `BUILD_DIR`) and the target's `SwiftFileList`.
   - **D5's file check** now uses the target's `<Module>.SwiftFileList` (exact sources, any folder layout, only files inside the project folder) instead of `ShopRx/**/*.swift`.
-  - **Settings priority:** flags, then env vars, then a per-project `.hotreload` file (`KEY=VALUE`, parsed, never run as code), then auto-detection. After an interactive choice the script prints the line to add to `.hotreload`.
+  - **Settings priority:** flags, then env vars, then a per-project `.hotreload-ios` file (`KEY=VALUE`, parsed, never run as code), then auto-detection. After an interactive choice the script prints the line to add to `.hotreload-ios`.
   - **Early warning** if the project is somewhere InjectionIII ignores (`~/Library`, `/tmp`, hidden folders).
 - **Also changed in `AutoReload.m`.** SwiftUI hosting screens (any class whose name contains `UIHostingController`) are skipped with a message instead of being blanked. Other projects may use SwiftUI.
 - **Rejected alternatives.**
   - Keeping a copy in every project: duplication.
   - Homebrew tap: more setup than needed for one user.
   - Xcode scheme pre-actions: they'd change the project.
-  - Running `.hotreload` as shell code: unsafe and unnecessary.
+  - Running `.hotreload-ios` as shell code: unsafe and unnecessary.
 - **Consequences.**
   - **ShopRx no longer contains `tools/hotreload/`.** Its README points to the command instead.
   - **RxSwift-specific behaviour (D7) stays.** It switches itself off in projects without RxSwift.

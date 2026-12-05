@@ -26,7 +26,7 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Restart rebuild time (1 file changed) | ~7 s |
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
-| `.hotreload` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
+| `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -185,7 +185,8 @@ User request, so the name says which platform it's for.
 - Command `hotreload` → `hotreload-ios` (`~/.local/bin/hotreload-ios`).
 - Folder `~/Developer/hotreload` → `~/Developer/hotreload-ios`; script `hotreload.sh` → `hotreload-ios.sh`.
 - `install.sh` removes an old `hotreload` link if it points to this tool.
-- Kept: the per-project settings file `.hotreload` and the download cache `~/Library/Caches/InjectionIII-cli`.
+- Settings file `.hotreload` → `.hotreload-ios` (follow-up request). An old `.hotreload` is still read when there is no `.hotreload-ios`, with a warning to rename it.
+- Kept: the download cache `~/Library/Caches/InjectionIII-cli`.
 - ShopRx README points to the new command and folder.
 
 ---

@@ -26,7 +26,7 @@
 #      visible screen is rebuilt.
 #
 # Settings, highest priority first: command-line flags, environment variables,
-# a `.hotreload` file in the project folder (KEY=VALUE lines), auto-detection.
+# a `.hotreload-ios` file in the project folder (KEY=VALUE lines), auto-detection.
 set -euo pipefail
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
@@ -54,7 +54,7 @@ Options:
 While it runs:  r = restart app (rebuild changed files)   q = quit
 
 Environment variables: SCHEME, SIM_ID, CONFIGURATION, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION.
-Project defaults: a `.hotreload` file in the project folder with lines like
+Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
   SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
@@ -189,9 +189,13 @@ find_project_dir() {
     die "No .xcodeproj or .xcworkspace found in ${ARG_PROJECT:-$PWD} or its parent folders. Run hotreload-ios inside your project folder, or pass --project."
 }
 
-# Reads KEY=VALUE lines from <project>/.hotreload (no shell code is run).
+# Reads KEY=VALUE lines from <project>/.hotreload-ios (no shell code is run).
 load_project_file() {
-    local file="$PROJECT_DIR/.hotreload" key value
+    local file="$PROJECT_DIR/.hotreload-ios" key value
+    if [[ ! -f "$file" && -f "$PROJECT_DIR/.hotreload" ]]; then
+        file="$PROJECT_DIR/.hotreload"   # name used before the rename
+        err "Reading $file. Rename it to .hotreload-ios; the old name will stop working in a later version."
+    fi
     [[ -f "$file" ]] || return 0
     while IFS='=' read -r key value || [[ -n "$key" ]]; do
         key="$(tr -d '[:space:]' <<<"$key")"
@@ -203,7 +207,7 @@ load_project_file() {
             SIM_ID)        FILE_SIM_ID="$value" ;;
             CONFIGURATION) FILE_CONFIGURATION="$value" ;;
             ''|\#*)        ;;
-            *)             err "Ignoring unknown key in .hotreload: $key" ;;
+            *)             err "Ignoring unknown key in $(basename "$file"): $key" ;;
         esac
     done < "$file"
     log "Using settings from $file"
@@ -223,7 +227,7 @@ choose_container() {
     local candidates=() labels=() c
     if [[ -z "$CONTAINER" && -n "$FILE_CONTAINER" ]]; then
         CONTAINER="$PROJECT_DIR/$FILE_CONTAINER"
-        [[ -e "$CONTAINER" ]] || die ".hotreload: CONTAINER not found: $CONTAINER"
+        [[ -e "$CONTAINER" ]] || die ".hotreload-ios: CONTAINER not found: $CONTAINER"
     fi
     if [[ -z "$CONTAINER" ]]; then
         for c in "$PROJECT_DIR"/*.xcworkspace; do [[ -e "$c" ]] && candidates+=("$c"); done
@@ -236,9 +240,9 @@ choose_container() {
             for c in "${candidates[@]}"; do labels+=("$(basename "$c")"); done
             choose "Several projects/workspaces found. Which one?" 0 "${labels[@]}"
             CONTAINER="${candidates[$PICKED]}"
-            log "Tip: add CONTAINER=$(basename "$CONTAINER") to $PROJECT_DIR/.hotreload to skip this question."
+            log "Tip: add CONTAINER=$(basename "$CONTAINER") to $PROJECT_DIR/.hotreload-ios to skip this question."
         else
-            die "Several projects/workspaces in $PROJECT_DIR. Use --project or CONTAINER= in .hotreload."
+            die "Several projects/workspaces in $PROJECT_DIR. Use --project or CONTAINER= in .hotreload-ios."
         fi
     fi
     if [[ "$CONTAINER" == *.xcworkspace ]]; then
@@ -248,7 +252,7 @@ choose_container() {
     fi
 }
 
-# Picks the scheme: --scheme, SCHEME, .hotreload, the only one, or ask
+# Picks the scheme: --scheme, SCHEME, .hotreload-ios, the only one, or ask
 # (the scheme named like the project is offered first).
 choose_scheme() {
     SCHEME_NAME="${ARG_SCHEME:-${SCHEME:-$FILE_SCHEME}}"
@@ -275,7 +279,7 @@ print("\n".join(schemes))
     else
         choose "Which scheme should be built?" 0 "${schemes[@]}"
         SCHEME_NAME="${schemes[$PICKED]}"
-        log "Tip: add SCHEME=$SCHEME_NAME to $PROJECT_DIR/.hotreload to skip this question."
+        log "Tip: add SCHEME=$SCHEME_NAME to $PROJECT_DIR/.hotreload-ios to skip this question."
     fi
 }
 
@@ -356,7 +360,7 @@ open_simulator_window() {
 }
 
 # Picks the simulator to run on:
-#   1. --sim / SIM_ID / .hotreload
+#   1. --sim / SIM_ID / .hotreload-ios
 #   2. the simulator that is open (booted); if several are, ask which one
 #      (or use the most recently used one when there's no terminal to ask in)
 #   3. otherwise boot the iPhone simulator you used most recently
