@@ -106,7 +106,8 @@ While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. 
   |---|---|
   | `🔥 Injected X.swift in 0.6s · reloaded HomeViewController` | Done. The time is from your save to the screen reload. |
   | `❌ X.swift: compile error, not injected. Fix it and save again.` (red, followed by the compiler message) | The app keeps running the old code. Fix the error and save. |
-  | `❌ X.swift isn't in the last build (new or renamed file?). Press r to rebuild, then save again.` | New files need one rebuild before they can be injected. |
+  | `▸ New or renamed file: X.swift. Rebuilding and restarting…` | New files need one rebuild before they can be injected, so the script does it for you (see "New and renamed files" below). |
+  | `✗ X.swift isn't part of target MyApp, so it can't be hot reloaded…` | The rebuild didn't add the file to the app (e.g. a test file). Saving it again only prints this line. |
   | `🔥 AutoReload: X is a SwiftUI screen; …` | See "SwiftUI screens" in section 5. |
 
   Other InjectionIII warnings are still shown (yellow), and errors in red.
@@ -120,6 +121,16 @@ change to find the build log. The script makes that first change for you: as soo
 it writes a throwaway `prime.swift` into a private folder (`~/Library/Caches/InjectionIII-cli/prime/<pid>`)
 that only this session watches, then prints `🔥 Hot reload ready`. This repeats after every launch, `r`
 and automatic restart. The folder is removed when you quit.
+
+**New and renamed files.** InjectionIII can only recompile a file whose compile command is in the last build,
+so a new or renamed `.swift` file can't be injected. When you save one, the script rebuilds and relaunches the
+app by itself (`▸ New or renamed file: X.swift. Rebuilding and restarting…`); the app then runs with the new
+file, and later saves to it inject as usual. If the file is still not part of the app target after that
+rebuild (a test file, or a file not ticked for the app target in an older-style project), the script says so
+and doesn't restart for that file again; press `r` once you've added it to the target. Files outside the
+project folder only get a message. Deleting a file doesn't trigger anything: press `r`. To press `r` yourself
+instead, set `AUTO_RESTART=0` (environment or `.hotreload-ios`); you then get the old
+`❌ X.swift isn't in the last build … Press r` line.
 
 ---
 
@@ -152,6 +163,7 @@ CONTAINER=MyApp.xcworkspace
 SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
 CONFIGURATION=Debug
 VERBOSE=1
+AUTO_RESTART=0
 ```
 
 Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
@@ -230,6 +242,7 @@ After a restart the app opens on its first screen, so navigate back to the scree
 | `CONFIGURATION` | `Debug` | Build configuration (keep it `Debug`) |
 | `INJECTION_APP` | `/Applications/InjectionIII.app` if present, otherwise the cached download | Use a specific InjectionIII.app |
 | `INJECTION_VERSION` | `5.2.1RC5` | Release to download |
+| `AUTO_RESTART` | `1` | `0` stops the automatic rebuild + relaunch when you save a new or renamed file (see [What the terminal shows](#what-the-terminal-shows)) |
 | `CRASH_WINDOW` | `10` | Seconds after launch during which a stop counts as a start-up crash (not restarted automatically) |
 | `HOTRELOAD_NETWORK_GUARD` | `1` | `0` turns off the network guard (see section 6, "Security"); for troubleshooting only |
 | `HOTRELOAD_SKIP_VERIFY` | unset | `1` skips the check of InjectionIII's files before launch; only for a copy you trust |
@@ -280,7 +293,7 @@ You can edit in any editor (Xcode, VS Code, Cursor and so on). The script only w
 |---|---|
 | Changing the body of any function, method, computed property or closure | Adding, removing or reordering **stored properties** (`let` / `var` with storage) |
 | Layout, colours, fonts, text, constraints | Adding or removing methods on a **non-final class** |
-| Rx bindings and operators in `bindViewModel()` / `transform()` | Adding, renaming or deleting **files** |
+| Rx bindings and operators in `bindViewModel()` / `transform()` | Adding or renaming **files**: restarted automatically on save. Deleting a file: press `r` |
 | Struct and enum methods (the script enables `-interposable`) | Changes to `AppDelegate` / `SceneDelegate` start-up code (it already ran) |
 | `private` helpers, if the function that calls them is in the same file | Changes to code that has already run and that no screen rebuild runs again (e.g. singletons) |
 
@@ -372,7 +385,8 @@ in-process check. The file check is what makes sure the code is the published, a
 | Nothing happens after saving | Wait for `🔥 Hot reload ready` before the first save. Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder. |
 | Nothing ever injects (project was moved or copied) | Standalone InjectionIII ignores files under `~/Library` and hidden (`.`) folders, and paths through a symlink such as `/tmp` don't match the build log. Keep the project in a normal folder such as `~/Desktop` or `~/Developer`. |
 | A view model change doesn't show up | Make sure the terminal shows `🔥 AutoReload: reloaded … (old Rx bindings disposed)`. If it shows `reloaded …` **without** "(old Rx bindings disposed)", the screen has no `disposeBag` property (not a `BaseViewController` subclass), so the old bindings keep running. Re-run the script. |
-| `❌ X.swift isn't in the last build` (raw: `⚠️ Could not locate compile command for "...swift"`) | A new or renamed file, or the build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it). Press **`r`**. The rebuild records it again. |
+| `▸ New or renamed file: X.swift. Rebuilding and restarting…` (raw: `⚠️ Could not locate compile command for "...swift"`) | Expected for a new or renamed file. It also happens when the build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it); the rebuild records it again. With `AUTO_RESTART=0` you get `❌ X.swift isn't in the last build` instead: press **`r`**. |
+| `✗ X.swift isn't part of target MyApp…` | The file isn't compiled into the app (a test file, or not ticked for the app target). Add it to the target in Xcode if it should be, then press **`r`**. |
 | `⚠️ Build log for project not found` | Press **`r`** (or use `run`, not `launch`) so a fresh build log exists. |
 | `❌ X.swift: compile error, not injected` | Fix the error shown below it and save again. No restart needed. |
 | `⚠️ Project file ... does not contain the -interposable linker flag` (only with `--verbose`) | **Ignore it.** The flag is passed on the command line, not stored in the project file. |

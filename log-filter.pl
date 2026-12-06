@@ -13,6 +13,8 @@
 #   HR_VERBOSE=1    also print every raw InjectionIII line
 #   HR_PRIME_DIR    private folder InjectionIII watches, for the throwaway file
 #   HR_BUNDLE_ID    the app's bundle id (hides simctl's "com.example.App: 1234" line)
+#   HR_NEW_FILES    if set: a saved file that isn't in the last build (new or renamed)
+#                   is appended to this file, and hotreload-ios.sh rebuilds and relaunches
 use strict;
 use warnings;
 use IO::Select;
@@ -22,6 +24,7 @@ $| = 1;
 my $verbose   = $ENV{HR_VERBOSE} ? 1 : 0;
 my $prime_dir = $ENV{HR_PRIME_DIR} // '';
 my $bundle_id = $ENV{HR_BUNDLE_ID} // '';
+my $new_files = $ENV{HR_NEW_FILES} // '';
 
 my ($GREEN, $RED, $YELLOW, $DIM, $OFF) = ("\e[1;32m", "\e[1;31m", "\e[33m", "\e[2m", "\e[0m");
 
@@ -142,11 +145,17 @@ sub handle {
         $in_errors = 1;
         out "$RED❌ $name: compile error, not injected. Fix it and save again.$OFF";
     }
-    elsif ($line =~ /^💉 ⚠️ Could not locate compile command for "?([^"\s]+)/) {
-        my $name = base($1);
+    elsif ($line =~ /^💉 ⚠️ Could not locate compile command for (?:"([^"]+)"|(\S+))/) {
+        my $path = $1 // $2;
         $inj = undef;
         $in_explain = 1;
-        out "$RED❌ $name isn't in the last build (new or renamed file?). Press r to rebuild, then save again.$OFF";
+        # Hand the file to hotreload-ios.sh, which rebuilds and relaunches (and says so).
+        if ($new_files ne '' && open my $fh, '>>', $new_files) {
+            print $fh "$path\n";
+            close $fh;
+        } else {
+            out "$RED❌ ${\ base($path)} isn't in the last build (new or renamed file?). Press r to rebuild, then save again.$OFF";
+        }
     }
     elsif ($line =~ /^💉 ⚠️ Recompilation failing|^💉 ⚠️ Project file .* -interposable|^💉 Using logs:|^💉 Unable to connect to InjectionIII app|InjectionClient\/Could not connect|^🔥 AutoReload helper loaded/) {
         # Noise, already covered, or wrong here (the script passes -interposable itself).

@@ -256,3 +256,33 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - It's a safety net, not a sandbox: code in the same process can bypass any in-process check (raw syscalls,
     calling through another library). The pinned hashes are what guarantee that the code is the audited release.
   - A new InjectionIII version needs new pinned hashes (and a fresh look at its imports) to count as audited.
+
+## D17. Rebuild and relaunch by itself when a new or renamed file is saved
+**Date:** 2026-12-06
+- **Context.** The user picked this from the suggestion list (it was an open item). Saving a new or renamed
+  `.swift` file printed `❌ X.swift isn't in the last build … Press r`: InjectionIII has no compile command for
+  it, so the only fix is a rebuild, and the user always had to press `r`.
+- **Decision.**
+  - `log-filter.pl` already recognises InjectionIII's `Could not locate compile command for "<path>"`. With
+    `HR_NEW_FILES` set, it appends the path to `~/Library/Caches/InjectionIII-cli/prime/<pid>.new-files` and
+    prints nothing. That file is outside the prime folder, so InjectionIII doesn't watch it.
+  - `watch_app` checks that file once a second while the app runs. It waits 1 s (Xcode may still be writing the
+    project file, and a rename can save several files), takes all listed files at once, prints
+    `▸ New or renamed file: X.swift. Rebuilding and restarting…` and calls `restart_app`.
+  - After the rebuild, each file is looked up in the app target's `.SwiftFileList`. A file that still isn't
+    there (a test file, a file not in the target) is remembered for the session: later saves only print
+    `✗ X.swift isn't part of target …` and don't restart. Pressing `r` forgets that list, for when you've
+    just added the file to the target.
+  - Files outside the project folder (e.g. a package checkout in DerivedData) never trigger a restart.
+  - `AUTO_RESTART=0` (environment or `.hotreload-ios`) turns it off; the filter then prints the old line.
+  - The filter now also reads paths with spaces from the quoted message (the old pattern stopped at the first space).
+- **Rejected alternatives.**
+  - Watching the project folder for new files (e.g. with `fswatch`): an extra dependency, and InjectionIII's
+    message already says exactly which saved file it couldn't compile.
+  - Checking the target before rebuilding: Xcode only writes the `.SwiftFileList` during a build, so a new file
+    can't be told apart from a file that's not in the target until after one build.
+  - Never restarting again for a file that's not in the target: if Xcode writes the project file after the
+    rebuild starts, a real app file would be wrongly ignored for good. Forgetting the list on `r` covers that.
+- **Consequences.** A file that isn't in the app target costs one wasted rebuild per session. Deleting a file
+  still needs `r`, because InjectionIII doesn't report deletions. The restart has the usual cost: the app opens
+  on its first screen.

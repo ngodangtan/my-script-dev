@@ -34,13 +34,13 @@ same terminal.
 
 | Key | Action |
 |---|---|
-| `r` | Restart: rebuild only the changed files, reinstall, relaunch. Use it for changes that can't be hot reloaded, such as new stored properties, initial values, cell `init` or new files. |
+| `r` | Restart: rebuild only the changed files, reinstall, relaunch. Use it for changes that can't be hot reloaded, such as new stored properties, initial values or cell `init`. |
 | `q` / Ctrl-C | Stop the app and the command |
 
-If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
+When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionIII lines); see `hotreload-ios --help`.
-Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`).
+Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
 With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has

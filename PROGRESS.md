@@ -237,10 +237,27 @@ The user asked for protection in case the library sends data to the internet.
 
 ---
 
+## 2026-12-06: Rebuild and relaunch by itself on a new or renamed file (D17)
+
+The user picked this from the suggestion list (it was an open item).
+- `log-filter.pl` hands the file InjectionIII couldn't find a compile command for to the script (`HR_NEW_FILES`), and the script rebuilds and relaunches: `▸ New or renamed file: X.swift. Rebuilding and restarting…`.
+- A file the rebuild doesn't add to the app target gets `✗ X.swift isn't part of target …` and no further restarts until `r`. Files outside the project folder only get a message.
+- `AUTO_RESTART=0` (environment or `.hotreload-ios`) turns it off.
+- Paths with spaces in InjectionIII's message are now read whole.
+- Tested: filter and restart logic with stubs (dedupe, test file, outside the project folder, failed build), then live on `~/hotreload-selftest` (iPhone 17 simulator, not the user's session):
+
+| Case | Result |
+|---|---|
+| New file in `ShopRx/Common` (synchronized folder) | `▸ New or renamed file: HRNewThing.swift. Rebuilding and restarting…`, then `Hot reload ready` |
+| Edit that new file | `🔥 Injected HRNewThing.swift in 1.3s · reloaded HomeViewController (Rx bindings reset)` |
+| New file in `ShopRxTests` | one rebuild, then `✗ HRNotInApp.swift isn't part of target ShopRx …` |
+| Save that test file again | message only, no restart |
+| Quit | no leftover processes or `.new-files` file |
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
-- **Changes that still need a restart (`r`):** stored property changes, initial values, `lazy var` layouts, cell and custom view `init`, new or renamed files, new methods on non-final classes.
+- **Changes that still need a restart (`r`):** stored property changes, initial values, `lazy var` layouts, cell and custom view `init`, deleted files, new methods on non-final classes. (New and renamed files restart automatically.)
 - **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
 - **After a restart the app opens on Home.** Your place in the app isn't kept.
 - **Any stop the script didn't cause counts as a crash.** Swiping the app away also triggers a restart.
@@ -258,7 +275,7 @@ The user asked for protection in case the library sends data to the internet.
 - [ ] Commit the ShopRx changes (removal of `tools/hotreload/`, README). Not requested yet.
 - [x] Make the tool folder a git repo (done; push from the user's Terminal).
 - [ ] Optional: a Homebrew tap later.
-- [ ] Optional: restart automatically when a `.swift` file is added, renamed or deleted (offered, not built).
+- [x] Restart automatically when a `.swift` file is added or renamed (D17). Deleting a file still needs `r`.
 - [ ] Optional: live SwiftUI refresh without packages (experiment: reload the hosting controller's view).
 - [ ] **Option 3: automatic restart on structural changes.** Detect added or removed stored properties on save. Not built; it would be a heuristic, so it could restart when it didn't need to.
 - [ ] Optional: keep the current screen across a restart. This would need code in the app.

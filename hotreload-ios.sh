@@ -12,6 +12,7 @@
 # Each save prints one line: "🔥 Injected X.swift in 0.6s" or "❌ X.swift: compile error".
 # Your first save after a launch works too (see log-filter.pl).
 # If the app stops on its own (e.g. a crash), it is rebuilt and relaunched.
+# Saving a new or renamed .swift file rebuilds and relaunches it too.
 #
 # How it works:
 #   1. Finds the .xcworkspace / .xcodeproj in the current folder (or a parent),
@@ -60,8 +61,9 @@ Options:
   -h, --help                show this help
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
+Saving a new or renamed .swift file rebuilds and relaunches the app by itself (AUTO_RESTART=0 turns that off).
 
-Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
+Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, AUTO_RESTART, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
   HOTRELOAD_NETWORK_GUARD=0 (let InjectionIII use the network), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
@@ -69,6 +71,7 @@ Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
   CONFIGURATION=Debug
   VERBOSE=1
+  AUTO_RESTART=0
 EOF
 }
 
@@ -272,7 +275,7 @@ ensure_helper() {
 # MARK: - Project
 
 PROJECT_DIR="" CONTAINER="" CONTAINER_ARGS=() SCHEME_NAME="" CONFIG_NAME=""
-FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION="" FILE_VERBOSE=""
+FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION="" FILE_VERBOSE="" FILE_AUTO_RESTART=""
 
 # Finds the folder holding the .xcworkspace / .xcodeproj: --project, else the
 # current folder or the nearest parent that has one.
@@ -313,6 +316,7 @@ load_project_file() {
             SIM_ID)        FILE_SIM_ID="$value" ;;
             CONFIGURATION) FILE_CONFIGURATION="$value" ;;
             VERBOSE)       FILE_VERBOSE="$value" ;;
+            AUTO_RESTART)  FILE_AUTO_RESTART="$value" ;;
             ''|\#*)        ;;
             *)             err "Ignoring unknown key in $(basename "$file"): $key" ;;
         esac
@@ -571,8 +575,16 @@ CRASH_WINDOW="${CRASH_WINDOW:-10}"   # an app that stops sooner than this after 
 # The folder is per session: other sessions don't watch it.
 PRIME_DIR="$CACHE_DIR/prime/$$"
 
+# log-filter.pl appends a saved file here when InjectionIII can't compile it
+# because it isn't in the last build (a new or renamed file); watch_app then
+# rebuilds and relaunches. Outside PRIME_DIR, so InjectionIII doesn't watch it.
+NEW_FILES="$CACHE_DIR/prime/$$.new-files"
+NOT_IN_TARGET=""    # files a rebuild didn't add to the app target, one per line; cleared by r
+
 start_app() {
     rm -rf "$PRIME_DIR"; mkdir -p "$PRIME_DIR"
+    local new_files=""
+    [[ -n "$AUTO_RESTART_ON" ]] && new_files="$NEW_FILES"
     # SIMCTL_CHILD_* variables are passed to the app process inside the simulator.
     # stdin is /dev/null so the key reader below keeps the terminal.
     # The app's output goes through log-filter.pl: your print/NSLog lines pass
@@ -586,7 +598,7 @@ start_app() {
     SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
-        > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" \
+        > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
               perl "$TOOL_DIR/log-filter.pl") 2>&1 &
     APP_PID=$!
     LAUNCHED_AT=$(date +%s)
@@ -610,13 +622,59 @@ stop_app() {
 }
 
 # Stop the app, rebuild only what changed, reinstall and relaunch.
+# Returns non-zero if the build or install failed.
 restart_app() {
     stop_app
+    rm -f "$NEW_FILES"   # requests from the old launch; this build covers them
     if build_app && install_app; then
         start_app
     else
         err "Build failed. Fix the code, save, then press r."
+        return 1
     fi
+}
+
+# Is this file compiled into the app target? Answers from the last build's file
+# list (only a build updates it); yes when there's no list to check.
+in_app_target() {
+    local list
+    list="$(compgen -G "$SWIFT_FILE_LIST_GLOB" | head -1 || true)"
+    [[ -n "$list" ]] || return 0
+    sed -E 's/\\(.)/\1/g' "$list" | grep -Fxq -- "$1"
+}
+
+# A saved .swift file that isn't in the last build (a new or renamed file) can't
+# be injected: InjectionIII has no compile command for it. log-filter.pl lists
+# such files in NEW_FILES; rebuild and relaunch once for them. A file the rebuild
+# doesn't add to the app target (a test file, a file not ticked for the target)
+# only gets a message from then on, until you press r.
+restart_for_new_files() {
+    [[ -s "$NEW_FILES" ]] || return 0
+    sleep 1   # Xcode may still be writing the project file; renames save several files
+    local files f restart="" name
+    files="$(sort -u "$NEW_FILES")"
+    rm -f "$NEW_FILES"
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        name="$(basename "$f")"
+        if [[ "$f" != "$PROJECT_DIR/"* ]]; then
+            err "$name isn't in the last build (it's outside the project folder). Press r to rebuild, then save again."
+        elif grep -Fxq -- "$f" <<<"$NOT_IN_TARGET"; then
+            err "$name isn't part of target $TARGET_NAME, so it can't be hot reloaded. If you just added it to the target, press r."
+        else
+            restart+="$f"$'\n'
+        fi
+    done <<<"$files"
+    [[ -n "$restart" ]] || return 0
+    log "New or renamed file: $(sed '/^$/d; s#.*/##' <<<"$restart" | paste -sd, - | sed 's/,/, /g'). Rebuilding and restarting…"
+    restart_app || return 0
+    while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        if ! in_app_target "$f"; then
+            NOT_IN_TARGET+="$f"$'\n'
+            err "$(basename "$f") isn't part of target $TARGET_NAME, so it can't be hot reloaded. If it should be, add it to the target in Xcode, then press r."
+        fi
+    done <<<"$restart"
 }
 
 # Watches the keyboard and the app until you quit:
@@ -631,12 +689,14 @@ watch_app() {
             key=""
             IFS= read -rsn1 -t 1 key || true
             case "$key" in
-                r|R) log "Restarting…"; restart_app ;;
+                r|R) log "Restarting…"; NOT_IN_TARGET=""; restart_app || true ;;
                 q|Q) quit ;;
             esac
         else
             sleep 1
         fi
+
+        if [[ -n "$APP_PID" ]]; then restart_for_new_files || true; fi
 
         if [[ -n "$APP_PID" ]] && ! kill -0 "$APP_PID" 2>/dev/null; then
             wait "$APP_PID" 2>/dev/null || true
@@ -647,7 +707,7 @@ watch_app() {
                 (( interactive )) || exit 1
             else
                 err "The app stopped unexpectedly. Restarting…"
-                restart_app
+                restart_app || true
             fi
         fi
     done
@@ -658,7 +718,7 @@ quit() {
     echo
     log "Stopping"
     stop_app
-    rm -rf "$PRIME_DIR"
+    rm -rf "$PRIME_DIR" "$NEW_FILES"
     exit 0
 }
 
@@ -760,6 +820,8 @@ prepare_project() {
     CONFIG_NAME="${ARG_CONFIGURATION:-${CONFIGURATION:-${FILE_CONFIGURATION:-Debug}}}"
     VERBOSE_ON="${ARG_VERBOSE:-${VERBOSE:-${FILE_VERBOSE:-}}}"
     [[ "$VERBOSE_ON" == 1 || "$VERBOSE_ON" == [yY]* || "$VERBOSE_ON" == true ]] && VERBOSE_ON=1 || VERBOSE_ON=""
+    AUTO_RESTART_ON="${AUTO_RESTART:-${FILE_AUTO_RESTART:-1}}"
+    [[ "$AUTO_RESTART_ON" == 0 || "$AUTO_RESTART_ON" == [nN]* || "$AUTO_RESTART_ON" == false ]] && AUTO_RESTART_ON="" || AUTO_RESTART_ON=1
 }
 
 trap quit INT TERM
