@@ -80,7 +80,7 @@ Also created by the command:
 | Problem | Cause | Fix |
 |---|---|---|
 | `Unable to find application named 'Simulator'` | Xcode 27 has no Simulator.app | Opening the window became best-effort; later the script uses DeviceHub.app |
-| First save did nothing | The watcher uses the first event to find the build log | Documented: save again |
+| First save did nothing | The watcher uses the first event to find the build log | Documented: save again; fixed later in step 12 |
 | `Could not locate compile command` | The build compiled nothing, so its log had no compile commands | Check the log after the build; if needed, touch the sources and build again |
 
 - Verified: Home `collectionView.backgroundColor` changed to mint live, then back to `.clear` with a second injection.
@@ -196,12 +196,29 @@ User request: one command to remove the tool when it's no longer needed.
 - `install.sh --uninstall` now runs the same command.
 - Tested in a copy with a fake `$HOME`: refusal while a session runs, no terminal without `--yes`, answer n (nothing removed), answer y, `--yes`, `--all` with git warnings, running it a second time ("nothing to remove"), `install.sh --uninstall --all`, and an unrelated link left in place. Not run against the real install.
 
+### 12. First save works + one status line per save
+User request (features 1 and 4 from the suggestion list). Design in DECISIONS D15.
+- New `log-filter.pl`: the app's output goes through it. Your `print`/`NSLog` lines pass unchanged; InjectionIII's lines become `🔥 Injected X.swift in 0.6s · reloaded Y`, or a red `❌ … compile error` / `❌ … isn't in the last build … press r`.
+- When InjectionIII is ready, the filter writes a throwaway `prime.swift` into a private, per-session watched folder, then prints `🔥 Hot reload ready`. That uses up InjectionIII's ignored first change.
+- `--verbose` / `VERBOSE=1` shows the raw lines too.
+- Found while testing: the "Standalone … available" line lists the prime folder, and was first being hidden as a prime line, so the prime never ran. Fixed by checking that line first.
+- Tested live on a copy of ShopRx (simulator iPhone 16 Pro, not the user's session):
+
+| Case | Result |
+|---|---|
+| Control, no prime: first real edit 2 s after launch | ignored (confirms the problem) |
+| First save right after `Hot reload ready` | `🔥 Injected HomeViewController.swift in 0.9s · reloaded HomeViewController (Rx bindings reset)`, plus the app's own `print` line |
+| Compile error | red `❌` line + compiler message; app keeps running |
+| Fix and save | injected in 0.8s |
+| New file | `❌ NewThing.swift isn't in the last build … Press r` (InjectionIII's long explanation hidden) |
+| Automatic restart, then first save | injected in 0.6s |
+| Quit | no leftover processes; prime folder removed |
+
 ---
 
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
-- **The first save after each launch may be skipped.** That's InjectionIII's watcher behaviour.
 - **Changes that still need a restart (`r`):** stored property changes, initial values, `lazy var` layouts, cell and custom view `init`, new or renamed files, new methods on non-final classes.
 - **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
 - **After a restart the app opens on Home.** Your place in the app isn't kept.

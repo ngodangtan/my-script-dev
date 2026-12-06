@@ -22,10 +22,15 @@ hotreload-ios
 
 ```
 ▸ Project: MyApp.xcodeproj · scheme MyApp · target MyApp · com.example.MyApp
-▸ Hot reload on. Save a .swift file to inject.   Keys: r = restart app · q = quit
+▸ Launching with hot reload…   Keys: r = restart app · q = quit
+🔥 Hot reload ready: save a .swift file to inject.
+🔥 Injected HomeViewController.swift in 0.6s · reloaded HomeViewController
 ```
 
-Edit any `.swift` file of the app and save. The visible screen rebuilds with the new code.
+Edit any `.swift` file of the app and save. The visible screen rebuilds with the new code, and the
+terminal prints one line per save: `🔥 Injected …` or a red `❌ … compile error` with the compiler message.
+Your first save after a launch works too. Your app's `print`, `debugPrint` and `NSLog` output appears in the
+same terminal.
 
 | Key | Action |
 |---|---|
@@ -34,8 +39,8 @@ Edit any `.swift` file of the app and save. The visible screen rebuilds with the
 
 If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
-Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`; see `hotreload-ios --help`.
-Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`).
+Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionIII lines); see `hotreload-ios --help`.
+Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`).
 With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
@@ -52,6 +57,7 @@ With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev
 | File | What it is |
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
+| [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionIII's become one status line per save; also makes InjectionIII's ignored first change so your first save works |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |

@@ -9,6 +9,8 @@
 #   hotreload-ios --help                 all options
 #
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
+# Each save prints one line: "🔥 Injected X.swift in 0.6s" or "❌ X.swift: compile error".
+# Your first save after a launch works too (see log-filter.pl).
 # If the app stops on its own (e.g. a crash), it is rebuilt and relaunched.
 #
 # How it works:
@@ -52,18 +54,20 @@ Options:
   -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
       --sim UDID            simulator to run on (default: the open one, or ask)
   -c, --configuration NAME  build configuration (default: Debug)
+  -v, --verbose             also show InjectionIII's raw log lines
       --all                 with uninstall: also delete the tool folder
   -y, --yes                 with uninstall: don't ask for confirmation
   -h, --help                show this help
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
 
-Environment variables: SCHEME, SIM_ID, CONFIGURATION, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION.
+Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION.
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
   SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
   CONFIGURATION=Debug
+  VERBOSE=1
 EOF
 }
 
@@ -83,7 +87,7 @@ TOOL_DIR="$(resolve_dir "${BASH_SOURCE[0]}")"
 
 COMMAND="run"
 ARG_PROJECT="" ARG_SCHEME="" ARG_SIM="" ARG_CONFIGURATION=""
-ARG_ALL=0 ARG_YES=0
+ARG_ALL=0 ARG_YES=0 ARG_VERBOSE=""
 while (( $# )); do
     case "$1" in
         run|launch|setup|uninstall) COMMAND="$1" ;;
@@ -91,6 +95,7 @@ while (( $# )); do
         -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
         --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
         -c|--configuration) ARG_CONFIGURATION="${2:?--configuration needs a name}"; shift ;;
+        -v|--verbose)       ARG_VERBOSE=1 ;;
         --all)              ARG_ALL=1 ;;
         -y|--yes)           ARG_YES=1 ;;
         -h|--help)          usage; exit 0 ;;
@@ -174,7 +179,7 @@ ensure_helper() {
 # MARK: - Project
 
 PROJECT_DIR="" CONTAINER="" CONTAINER_ARGS=() SCHEME_NAME="" CONFIG_NAME=""
-FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION=""
+FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION="" FILE_VERBOSE=""
 
 # Finds the folder holding the .xcworkspace / .xcodeproj: --project, else the
 # current folder or the nearest parent that has one.
@@ -214,6 +219,7 @@ load_project_file() {
             CONTAINER)     FILE_CONTAINER="$value" ;;
             SIM_ID)        FILE_SIM_ID="$value" ;;
             CONFIGURATION) FILE_CONFIGURATION="$value" ;;
+            VERBOSE)       FILE_VERBOSE="$value" ;;
             ''|\#*)        ;;
             *)             err "Ignoring unknown key in $(basename "$file"): $key" ;;
         esac
@@ -466,17 +472,29 @@ APP_PID=""          # pid of `simctl launch --console-pty`; it lives as long as 
 LAUNCHED_AT=0
 CRASH_WINDOW="${CRASH_WINDOW:-10}"   # an app that stops sooner than this after launch isn't auto-restarted
 
+# InjectionIII ignores the first file change after each launch (it uses it to
+# find the build log). log-filter.pl writes a throwaway file into this private
+# folder once InjectionIII is ready, so your first real save injects.
+# The folder is per session: other sessions don't watch it.
+PRIME_DIR="$CACHE_DIR/prime/$$"
+
 start_app() {
+    rm -rf "$PRIME_DIR"; mkdir -p "$PRIME_DIR"
     # SIMCTL_CHILD_* variables are passed to the app process inside the simulator.
     # stdin is /dev/null so the key reader below keeps the terminal.
+    # The app's output goes through log-filter.pl: your print/NSLog lines pass
+    # unchanged, InjectionIII's lines become one status line per save.
+    # $! is still simctl's pid (the filter runs in a process substitution).
     SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$INJECTION_LIB:$HELPER_LIB" \
     SIMCTL_CHILD_INJECTION_STANDALONE=1 \
-    SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA" \
+    SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" \
     SIMCTL_CHILD_INJECTION_DERIVED_DATA="$DERIVED_DATA" \
-        xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null &
+        xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
+        > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" \
+              perl "$TOOL_DIR/log-filter.pl") 2>&1 &
     APP_PID=$!
     LAUNCHED_AT=$(date +%s)
-    log "Hot reload on. Save a .swift file to inject.   Keys: r = restart app · q = quit"
+    log "Launching with hot reload…   Keys: r = restart app · q = quit"
 }
 
 stop_app() {
@@ -544,6 +562,7 @@ quit() {
     echo
     log "Stopping"
     stop_app
+    rm -rf "$PRIME_DIR"
     exit 0
 }
 
@@ -643,6 +662,8 @@ prepare_project() {
     choose_container
     choose_scheme
     CONFIG_NAME="${ARG_CONFIGURATION:-${CONFIGURATION:-${FILE_CONFIGURATION:-Debug}}}"
+    VERBOSE_ON="${ARG_VERBOSE:-${VERBOSE:-${FILE_VERBOSE:-}}}"
+    [[ "$VERBOSE_ON" == 1 || "$VERBOSE_ON" == [yY]* || "$VERBOSE_ON" == true ]] && VERBOSE_ON=1 || VERBOSE_ON=""
 }
 
 trap quit INT TERM

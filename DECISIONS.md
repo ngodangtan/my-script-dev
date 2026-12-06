@@ -42,7 +42,7 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 - **Consequences.**
   - **Everything is scriptable.** There's no GUI step.
   - **Watcher quirks apply:**
-    - The first event after a launch is used to find the build log, so the first save may be skipped.
+    - The first event after a launch is used to find the build log, so the first save would be skipped (handled by D15).
     - Changes are ignored while the app isn't active.
     - `~/Library` and hidden folders are ignored, and `/tmp` (a symlink) paths don't match the build log.
 
@@ -199,3 +199,22 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 - **Consequences.**
   - **ShopRx no longer contains `tools/hotreload/`.** Its README points to the command instead.
   - **RxSwift-specific behaviour (D7) stays.** It switches itself off in projects without RxSwift.
+
+## D15. One status line per save, and a throwaway first change
+**Date:** 2026-12-06
+- **Context.** The user asked for two things: (1) the first save after a launch should work, and (4) a clear line after each save saying whether it worked and how long it took.
+- **Findings (tested live on a copy of ShopRx):**
+  - InjectionIII ignores the first file change after each launch, globally rather than per file: after one ignored change, every file injects. It's about the event, not time; a real edit 2 s after launch was still ignored.
+  - `touch` (no content change) doesn't count as that first change, but creating a new `.swift` file in any watched folder does.
+  - simctl passes the app's output on unbuffered, so it can be piped to a filter. Bash here is 3.2 (no sub-second clock), so the filter is Perl, which ships with macOS.
+- **Decision.**
+  - `start_app` pipes `simctl launch --console-pty` through `log-filter.pl` (process substitution, so `$!` is still simctl's pid and crash detection is unchanged).
+  - **First save:** each session gets a private folder `~/Library/Caches/InjectionIII-cli/prime/<pid>`, added to `INJECTION_DIRECTORIES`. When the filter sees "Standalone InjectionIII available", it waits 0.5 s, writes `prime.swift` there, then prints `🔥 Hot reload ready`. A private folder, not DerivedData, so other running sessions don't see the file. The file is never touched again (a delete would be another event), and the folder is removed on quit and recreated on each launch.
+  - **Status line:** the filter collects `Compiling` / `Loading .dylib` / `Injected type` / `AutoReload: reloaded` lines into one `🔥 Injected X.swift in 0.6s · reloaded Y` line. The time starts at the file's modification time, i.e. the save. The line is printed on AutoReload's line, or 0.8 s after InjectionIII goes quiet (AutoReload prints nothing when there's no screen to reload).
+  - Failures: "Re-compilation failed" becomes a red `❌ … compile error` line followed by the compiler output; "Could not locate compile command" becomes "isn't in the last build … press r", and its numbered explanation is hidden.
+  - Hidden by default: routine lines, the wrong "-interposable" warning, "implemented in both" during a load, "Unable to connect", simctl's `bundle: pid` line. `--verbose` / `VERBOSE=1` shows all raw lines too.
+- **Rejected alternatives.**
+  - Touching a project file to prime: doesn't count as a change, and editing it would show up in git.
+  - The prime file in DerivedData: worked, but every other running session would see it too.
+  - Timing in bash: 1 s resolution in bash 3.2.
+- **Consequences.** App output passes through one more process. Lines are passed on as soon as they end; a partial line (e.g. `print(…, terminator: "")`) appears after 0.25 s of quiet.

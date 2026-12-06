@@ -72,7 +72,7 @@ The command:
 When you see this line, it's ready:
 
 ```
-💉 Standalone InjectionIII available for sources under [...]
+🔥 Hot reload ready: save a .swift file to inject.
 ```
 
 Leave the terminal open, then:
@@ -84,22 +84,42 @@ Leave the terminal open, then:
    ```
 3. Save (⌘S).
 
-The terminal shows:
+The terminal shows one line per save, with the time from saving to done:
 
 ```
-💉 Compiling .../HomeViewController.swift
-💉 Loading .dylib ...
-💉 Injected type #1 'ShopRx.HomeViewController'
-🔥 AutoReload: reloaded ShopRx.HomeViewController
+🔥 Injected HomeViewController.swift in 0.6s · reloaded HomeViewController (Rx bindings reset)
 ```
 
-The screen flashes yellow briefly and shows your change.
+The screen flashes yellow briefly and shows your change. Your first save after a launch
+works too (see [What the terminal shows](#what-the-terminal-shows)).
 
 While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. See
 [Keys while it runs](#keys-while-it-runs).
 
-> **The first save after a launch may be skipped.** InjectionIII uses that first
-> file change to locate the build log. If nothing happens, save again.
+### What the terminal shows
+
+- **Your app's output:** `print`, `debugPrint` and `NSLog` lines appear as they happen. `Logger` / `os_log`
+  messages don't (they go to the unified log, not to stdout).
+- **One status line per save,** instead of InjectionIII's step-by-step lines:
+
+  | Line | Meaning |
+  |---|---|
+  | `🔥 Injected X.swift in 0.6s · reloaded HomeViewController` | Done. The time is from your save to the screen reload. |
+  | `❌ X.swift: compile error, not injected. Fix it and save again.` (red, followed by the compiler message) | The app keeps running the old code. Fix the error and save. |
+  | `❌ X.swift isn't in the last build (new or renamed file?). Press r to rebuild, then save again.` | New files need one rebuild before they can be injected. |
+  | `🔥 AutoReload: X is a SwiftUI screen; …` | See "SwiftUI screens" in section 5. |
+
+  Other InjectionIII warnings are still shown (yellow), and errors in red.
+- **Hidden:** InjectionIII's routine lines (`Compiling`, `Loading .dylib`, `Injected type #…`), and messages that
+  are noise or wrong here: "-interposable linker flag" (the script passes it on the command line), "implemented
+  in both" while a change loads, and "Unable to connect to InjectionIII app". To see everything, run
+  `hotreload-ios --verbose` (or put `VERBOSE=1` in `.hotreload-ios`); the status lines still appear.
+
+**Your first save works.** InjectionIII ignores the first file change after each launch, because it uses that
+change to find the build log. The script makes that first change for you: as soon as InjectionIII is ready
+it writes a throwaway `prime.swift` into a private folder (`~/Library/Caches/InjectionIII-cli/prime/<pid>`)
+that only this session watches, then prints `🔥 Hot reload ready`. This repeats after every launch, `r`
+and automatic restart. The folder is removed when you quit.
 
 ---
 
@@ -119,6 +139,7 @@ hotreload-ios --help          # all options
 | `-s, --scheme NAME` | Scheme to build (default: the only scheme, or ask) |
 | `--sim UDID` | Simulator to run on (default: the open one, or ask) |
 | `-c, --configuration NAME` | Build configuration (default: `Debug`) |
+| `-v, --verbose` | Also show InjectionIII's raw log lines (see [What the terminal shows](#what-the-terminal-shows)) |
 
 ### Per-project defaults: `.hotreload-ios`
 
@@ -130,6 +151,7 @@ SCHEME=MyApp
 CONTAINER=MyApp.xcworkspace
 SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
 CONFIGURATION=Debug
+VERBOSE=1
 ```
 
 Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
@@ -313,13 +335,14 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 
 | Symptom / message | Fix |
 |---|---|
-| Nothing happens after saving | Save once more (the first event is used to find the build log). Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder. |
+| Nothing happens after saving | Wait for `🔥 Hot reload ready` before the first save. Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder. |
 | Nothing ever injects (project was moved or copied) | Standalone InjectionIII ignores files under `~/Library` and hidden (`.`) folders, and paths through a symlink such as `/tmp` don't match the build log. Keep the project in a normal folder such as `~/Desktop` or `~/Developer`. |
 | A view model change doesn't show up | Make sure the terminal shows `🔥 AutoReload: reloaded … (old Rx bindings disposed)`. If it shows `reloaded …` **without** "(old Rx bindings disposed)", the screen has no `disposeBag` property (not a `BaseViewController` subclass), so the old bindings keep running. Re-run the script. |
-| `⚠️ Could not locate compile command for "...swift"` | The build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it). Press **`r`**. The rebuild records it again. |
+| `❌ X.swift isn't in the last build` (raw: `⚠️ Could not locate compile command for "...swift"`) | A new or renamed file, or the build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it). Press **`r`**. The rebuild records it again. |
 | `⚠️ Build log for project not found` | Press **`r`** (or use `run`, not `launch`) so a fresh build log exists. |
-| `⚠️ Project file ... does not contain the -interposable linker flag` | **Ignore it.** The flag is passed on the command line, not stored in the project file. |
-| `Class _TtC6ShopRx… is implemented in both …` | **Ignore it.** It is expected; InjectionIII prints "Ignore any duplicate class warning" right after. |
+| `❌ X.swift: compile error, not injected` | Fix the error shown below it and save again. No restart needed. |
+| `⚠️ Project file ... does not contain the -interposable linker flag` (only with `--verbose`) | **Ignore it.** The flag is passed on the command line, not stored in the project file. |
+| `Class _TtC6ShopRx… is implemented in both …` (only with `--verbose`) | **Ignore it.** It is expected; InjectionIII prints "Ignore any duplicate class warning" right after. |
 | App crashes after an injection | You probably changed a stored property or added a method to a class. The script restarts the app automatically. |
 | `The app stopped within 10s of launching…` | The app crashes on start-up. Look at the crash output above it, fix the code, save, and press **`r`**. |
 | `Build failed. Fix the code, save, then press r.` | Fix the compile errors shown above it, save, and press **`r`**. |
@@ -333,10 +356,11 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 | SwiftUI screen doesn't update | Expected; see "SwiftUI screens" in section 5. |
 | You built or ran from Xcode (⌘R) in between | Xcode's build doesn't use the injection settings. Press **`r`** (or run the script again) before using hot reload. |
 
-For more detail, add `SIMCTL_CHILD_INJECTION_DETAIL=1` in front of the command:
+For more detail, show InjectionIII's raw lines with `--verbose`, and add `SIMCTL_CHILD_INJECTION_DETAIL=1`
+for even more:
 
 ```bash
-SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload-ios
+SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload-ios --verbose
 ```
 
 ---
