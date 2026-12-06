@@ -109,6 +109,7 @@ While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. 
 hotreload-ios                 # (default "run") build + install + launch with hot reload
 hotreload-ios launch          # reinstall + relaunch the last build, no rebuild
 hotreload-ios setup           # only download InjectionIII and build the helper
+hotreload-ios uninstall       # remove the command and the download (see "Removing it")
 hotreload-ios --help          # all options
 ```
 
@@ -342,15 +343,35 @@ SIMCTL_CHILD_INJECTION_DETAIL=1 hotreload-ios
 
 ## 8. Removing it
 
-Nothing is installed into your projects, so removing it is just deleting files:
+Nothing is installed into your projects, so the command can remove everything itself:
 
 ```bash
-~/Developer/hotreload-ios/install.sh --uninstall  # removes the hotreload-ios command
-rm -rf ~/Developer/hotreload-ios             # the tool itself
-rm -rf ~/Library/Caches/InjectionIII-cli     # downloaded InjectionIII + compiled helper
+hotreload-ios uninstall         # remove the command + downloaded InjectionIII; keep the tool folder
+hotreload-ios uninstall --all   # same, and also delete ~/Developer/hotreload-ios
 ```
 
-Also delete any `.hotreload-ios` files you created in projects.
+It lists what it will remove and asks `Remove? [y/N]` first. Add `--yes` (`-y`) to skip the question, for example in a script; without a terminal it refuses unless `--yes` is given.
+
+| What | `uninstall` | `uninstall --all` |
+|---|---|---|
+| `hotreload-ios` command (`~/.local/bin/hotreload-ios`, plus an old `hotreload` link that points to this tool) | removed | removed |
+| Downloaded InjectionIII + compiled helper (`~/Library/Caches/InjectionIII-cli`, about 50 MB) | removed | removed |
+| Tool folder `~/Developer/hotreload-ios` | kept, so you can run `install.sh` again later | deleted |
+
+Safety checks:
+- It refuses while `hotreload-ios` is still running in another terminal. Press `q` there first.
+- With `--all` it warns if the folder has uncommitted changes or commits not pushed to GitHub, because those would be lost.
+- It only removes links that point to this tool; other files in `~/.local/bin` are left alone.
+
+Never touched (remove them yourself if you want):
+- `/Applications/InjectionIII.app`, if you installed it separately.
+- `.hotreload-ios` files in your projects.
+- The `export PATH="$HOME/.local/bin:$PATH"` line in `~/.zshrc`, if you added it (other tools may use that folder).
+- Your apps in the Simulator and Xcode's DerivedData (they're normal Xcode builds).
+
+`~/Developer/hotreload-ios/install.sh --uninstall` does the same as `hotreload-ios uninstall` and accepts the same `--all` / `--yes`. It's handy when the command is already gone.
+
+To use it again later: `~/Developer/hotreload-ios/install.sh` (after `uninstall`), or clone the repo again and run `install.sh` (after `uninstall --all`).
 
 ---
 

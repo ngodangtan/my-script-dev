@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the `hotreload-ios` command: a symlink in ~/.local/bin pointing to this folder.
 #   ./install.sh            install (or update the link)
-#   ./install.sh --uninstall
+#   ./install.sh --uninstall [--all] [--yes]   same as `hotreload-ios uninstall`
 set -euo pipefail
 TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
@@ -21,10 +21,8 @@ remove_old_link() {
 }
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-    rm -f "$LINK"
-    remove_old_link
-    echo "Removed $LINK. Downloaded InjectionIII stays in ~/Library/Caches/InjectionIII-cli (delete it if you like)."
-    exit 0
+    shift
+    exec "$TOOL_DIR/hotreload-ios.sh" uninstall "$@"
 fi
 
 chmod +x "$TOOL_DIR/hotreload-ios.sh"

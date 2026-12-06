@@ -189,6 +189,13 @@ User request, so the name says which platform it's for.
 - Kept: the download cache `~/Library/Caches/InjectionIII-cli`.
 - ShopRx README points to the new command and folder.
 
+### 11. `hotreload-ios uninstall`
+User request: one command to remove the tool when it's no longer needed.
+- `hotreload-ios uninstall` removes the command link (and an old `hotreload` link pointing to this tool) and `~/Library/Caches/InjectionIII-cli`. `--all` also deletes the tool folder. It lists what it will remove and asks first; `--yes` skips the question, and without a terminal `--yes` is required.
+- Safety: refuses while a session is running; with `--all` it warns about uncommitted or unpushed git changes; it never touches `/Applications/InjectionIII.app`, `.hotreload-ios` files, `~/.zshrc` or DerivedData.
+- `install.sh --uninstall` now runs the same command.
+- Tested in a copy with a fake `$HOME`: refusal while a session runs, no terminal without `--yes`, answer n (nothing removed), answer y, `--yes`, `--all` with git warnings, running it a second time ("nothing to remove"), `install.sh --uninstall --all`, and an unrelated link left in place. Not run against the real install.
+
 ---
 
 ## Known limitations

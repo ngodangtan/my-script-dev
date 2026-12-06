@@ -53,7 +53,7 @@ With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
-| [`install.sh`](install.sh) | Installs or uninstalls (`--uninstall`) the `hotreload-ios` command |
+| [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log: why it works this way and which alternatives were rejected |
@@ -65,7 +65,11 @@ With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev
 
 ## Remove
 
+When you no longer need it:
+
 ```bash
-~/Developer/hotreload-ios/install.sh --uninstall
-rm -rf ~/Developer/hotreload-ios ~/Library/Caches/InjectionIII-cli
+hotreload-ios uninstall         # remove the command + downloaded InjectionIII (keeps the tool folder)
+hotreload-ios uninstall --all   # also delete ~/Developer/hotreload-ios
 ```
+
+It shows what it will remove and asks first (`--yes` skips the question). Details: [HOT_RELOAD.md → Removing it](HOT_RELOAD.md#8-removing-it).

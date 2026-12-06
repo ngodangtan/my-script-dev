@@ -5,6 +5,7 @@
 #   cd MyApp && hotreload-ios            build, launch with hot reload, stream logs
 #   hotreload-ios launch                 relaunch the last build (no rebuild)
 #   hotreload-ios setup                  only download InjectionIII + build the helper
+#   hotreload-ios uninstall [--all]      remove the command and downloads (--all: this folder too)
 #   hotreload-ios --help                 all options
 #
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
@@ -37,18 +38,22 @@ usage() {
     cat <<'EOF'
 hotreload-ios: hot reload an iOS app in the Simulator with InjectionIII (no project changes)
 
-Usage:  hotreload-ios [run|launch|setup] [options]
+Usage:  hotreload-ios [run|launch|setup|uninstall] [options]
 
 Commands:
   run       (default) build, install and launch with hot reload
   launch    reinstall and relaunch the last build, without building
   setup     only download InjectionIII and build the helper
+  uninstall remove the hotreload-ios command and the InjectionIII download
+            (asks first; --all also deletes the tool folder, -y skips the question)
 
 Options:
   -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
   -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
       --sim UDID            simulator to run on (default: the open one, or ask)
   -c, --configuration NAME  build configuration (default: Debug)
+      --all                 with uninstall: also delete the tool folder
+  -y, --yes                 with uninstall: don't ask for confirmation
   -h, --help                show this help
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
@@ -78,13 +83,16 @@ TOOL_DIR="$(resolve_dir "${BASH_SOURCE[0]}")"
 
 COMMAND="run"
 ARG_PROJECT="" ARG_SCHEME="" ARG_SIM="" ARG_CONFIGURATION=""
+ARG_ALL=0 ARG_YES=0
 while (( $# )); do
     case "$1" in
-        run|launch|setup)   COMMAND="$1" ;;
+        run|launch|setup|uninstall) COMMAND="$1" ;;
         -p|--project)       ARG_PROJECT="${2:?--project needs a path}"; shift ;;
         -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
         --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
         -c|--configuration) ARG_CONFIGURATION="${2:?--configuration needs a name}"; shift ;;
+        --all)              ARG_ALL=1 ;;
+        -y|--yes)           ARG_YES=1 ;;
         -h|--help)          usage; exit 0 ;;
         *)                  die "Unknown argument: $1 (see hotreload-ios --help)" ;;
     esac
@@ -539,6 +547,93 @@ quit() {
     exit 0
 }
 
+# MARK: - Uninstall
+
+# Command links that point to this tool: the current name and the old `hotreload`.
+tool_links() {
+    local link target
+    for link in "$HOME/.local/bin/hotreload-ios" "$HOME/.local/bin/hotreload" \
+                "$(command -v hotreload-ios 2>/dev/null || true)"; do
+        [[ -L "$link" ]] || continue
+        target="$(readlink "$link")"
+        if [[ "$target" == "$TOOL_DIR/"* || "$target" == */hotreload/hotreload.sh ]]; then
+            echo "$link"
+        fi
+    done | awk '!seen[$0]++'
+}
+
+# Other hotreload-ios sessions still running (not this uninstall).
+running_sessions() {
+    ps -Ao pid=,command= | awk -v me=$$ \
+        '$1 != me && /hotreload(-ios)?(\.sh)?( |$)/ && !/ uninstall/ && !/awk /'
+}
+
+uninstall() {
+    local links=() items=() link
+    while IFS= read -r link; do [[ -n "$link" ]] && links+=("$link"); done < <(tool_links)
+
+    if [[ -n "$(running_sessions)" ]]; then
+        die "hotreload-ios is still running in another terminal. Quit it (press q), then run uninstall again."
+    fi
+
+    for link in ${links[@]+"${links[@]}"}; do items+=("command   $link"); done
+    if [[ -d "$CACHE_DIR" ]]; then
+        items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionIII + helper)")
+    fi
+    if (( ARG_ALL )); then
+        # Refuse anything that doesn't look like this tool's folder.
+        [[ -f "$TOOL_DIR/hotreload-ios.sh" && -f "$TOOL_DIR/AutoReload.m" && "$TOOL_DIR" != "$HOME" ]] \
+            || die "Not deleting $TOOL_DIR: it doesn't look like the hotreload-ios folder."
+        items+=("folder    $TOOL_DIR (scripts and docs)")
+    fi
+
+    if (( ${#items[@]} == 0 )); then
+        log "Nothing to remove: hotreload-ios is not installed."
+        return 0
+    fi
+
+    log "This will remove:"
+    printf '   %s\n' "${items[@]}"
+    if (( ARG_ALL )) && [[ -d "$TOOL_DIR/.git" ]]; then
+        local changed unpushed
+        changed="$(git -C "$TOOL_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+        # Commits not on GitHub yet; with no upstream, every commit counts.
+        unpushed="$(git -C "$TOOL_DIR" rev-list --count '@{u}..HEAD' 2>/dev/null \
+                    || git -C "$TOOL_DIR" rev-list --count HEAD 2>/dev/null || echo 0)"
+        if (( changed > 0 )); then
+            err "The folder has $changed uncommitted change(s); they will be lost."
+        fi
+        if (( unpushed > 0 )); then
+            err "The folder has $unpushed commit(s) not pushed to GitHub; they will be lost."
+        fi
+    fi
+    if (( ! ARG_YES )); then
+        is_interactive || die "Run with --yes to uninstall without asking."
+        local answer
+        read -r -p "   Remove? [y/N] " answer || true
+        [[ "$answer" == [yY]* ]] || { log "Nothing removed."; return 0; }
+    fi
+
+    for link in ${links[@]+"${links[@]}"}; do rm -f "$link"; done
+    rm -rf "$CACHE_DIR"
+    log "Removed the hotreload-ios command and the InjectionIII download."
+
+    echo "   Not touched (remove them yourself if you like):"
+    if [[ -d /Applications/InjectionIII.app ]]; then
+        echo "   - /Applications/InjectionIII.app (installed separately, not by this tool)"
+    fi
+    echo "   - .hotreload-ios files in your projects"
+    echo "   - the PATH line for ~/.local/bin in ~/.zshrc, if you added it (other tools may use it)"
+    if (( ARG_ALL )); then
+        cd "$HOME"
+        rm -rf "$TOOL_DIR"
+        log "Deleted $TOOL_DIR."
+    else
+        echo "   - the tool folder: $TOOL_DIR (hotreload-ios uninstall --all deletes it too)"
+        echo "   To install again: $TOOL_DIR/install.sh"
+    fi
+}
+
 # MARK: - Main
 
 prepare_project() {
@@ -553,6 +648,8 @@ prepare_project() {
 trap quit INT TERM
 
 case "$COMMAND" in
+    uninstall)
+        uninstall; exit 0 ;;
     setup)
         ensure_injection; ensure_helper; log "Ready: $INJECTION_APP" ;;
     launch)
