@@ -1,6 +1,6 @@
 # Hot Reload: Progress Log
 
-`hotreload-ios`: hot reload for **any iOS app** with [InjectionIII](https://github.com/johnno1962/InjectionIII),
+`hotreload-ios`: hot reload for **any iOS app** with [InjectionNext](https://github.com/johnno1962/InjectionNext) (InjectionIII until D18),
 run as one command, **without adding anything to the project**. It was built first inside the
 ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-ios` as a global tool (steps 9–10).
 
@@ -44,8 +44,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 
 Also created by the command:
 - `~/.local/bin/hotreload-ios`: symlink to `hotreload-ios.sh` (made by `install.sh`)
-- `~/Library/Caches/InjectionIII-cli/5.2.1RC5/InjectionIII.app`: the downloaded release
-- `~/Library/Caches/InjectionIII-cli/AutoReload.dylib`: the compiled helper
+- `~/Library/Caches/InjectionNext-cli/2.0.2RC6/InjectionNext.app`: the downloaded release
+- `~/Library/Caches/InjectionNext-cli/AutoReload.dylib`: the compiled helper
 
 ### Environment it was built and tested on
 
@@ -53,7 +53,7 @@ Also created by the command:
 |---|---|
 | Xcode | 27.2 (27B52). It has no Simulator.app; simulators are shown in `DeviceHub.app` |
 | Simulators | iPhone 17 (iOS 26.2) for tests; your iPhone 17 (iOS 27.2) was left alone |
-| InjectionIII | 5.2.1RC5 (GitHub release) |
+| InjectionNext | 2.0.2RC6 (GitHub release); InjectionIII 5.2.1RC5 before D18 |
 | Shell | macOS `/bin/bash` 3.2 |
 | Project path | Contains spaces (`IOS App/Test space`). Works. |
 
@@ -254,6 +254,33 @@ The user picked this from the suggestion list (it was an open item).
 | Save that test file again | message only, no restart |
 | Quit | no leftover processes or `.new-files` file |
 
+## 2026-12-06: Move from InjectionIII to InjectionNext (D18)
+
+The user asked to switch the library to [InjectionNext](https://github.com/johnno1962/InjectionNext).
+- Pinned InjectionNext **2.0.2RC6**: zip SHA-256 matches GitHub's digest; app signed by Team ID `9V5A8WE85E`; the bundle imports only low-level sockets.
+- Same approach as before: InjectionNext's prebuilt `iOSInjection.bundle` loaded with `DYLD_INSERT_LIBRARIES`. With no InjectionNext.app running it runs standalone (InjectionLite).
+- `log-filter.pl` rewritten for InjectionNext's messages (`🔥 ` prefix, `Recompiling`, `Hot reload complete`, double compile-error report, new-file message without a full path).
+- Added: XCTest fallback paths for dyld, a warning when InjectionNext.app is running, cache folder `~/Library/Caches/InjectionNext-cli` (uninstall also removes the old `InjectionIII-cli`).
+- Tested on `~/hotreload-selftest`, on a throwaway iPhone 17 (iOS 27.2) simulator created for the test, Xcode 27.2 (not the user's simulators):
+
+| Case | Result |
+|---|---|
+| `setup` | downloaded, zip hash matched, binary hash matched, helper built |
+| Launch | `🔥 Hot reload ready` (InjectionNext standalone; guard allowed only `127.0.0.1:8887`) |
+| Control, no prime (raw run) | first save ignored, so the prime is still needed |
+| First save right after `Hot reload ready` | `🔥 Injected HomeViewController.swift in 1.8s · reloaded LoginViewController (Rx bindings reset)` |
+| Compile error | one red `❌` line + compiler message (InjectionNext printed it twice) |
+| Fix and save | injected in 0.5s |
+| New file `HRNextNew.swift` | `▸ New or renamed file: HRNextNew.swift. Rebuilding and restarting…`, then `Hot reload ready` |
+| Edit that new file | injected in 0.3s |
+| Quit | no leftover processes or prime folder |
+| One byte changed in the cached `iOSInjection` | refused: `InjectionNext file changed since download` |
+| Modified copy via `INJECTION_APP` | refused: no valid code signature |
+| Untouched 2.0.1 via `INJECTION_APP` | accepted (signed by its author, not the audited release) |
+| Download with the wrong content (fake curl) | refused before unpacking, nothing installed |
+
+Not tested: the `InjectionNext.app is running` warning with the app actually running (the check is `pgrep -x InjectionNext`, the app's executable name); a blocked off-Mac connection from the new bundle (the guard code is unchanged and attributes InjectionNext's calls, as the allowed `8887` line shows).
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
@@ -261,13 +288,14 @@ The user picked this from the suggestion list (it was an open item).
 - **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
 - **After a restart the app opens on Home.** Your place in the app isn't kept.
 - **Any stop the script didn't cause counts as a crash.** Swiping the app away also triggers a restart.
-- **The network guard is a safety net, not a sandbox.** It checks the direct caller of socket functions; code inside a process can always work around that. The pinned SHA-256s are what guarantee the audited release is what runs. A new InjectionIII version needs new hashes.
-- **Expected warnings in the log:** "-interposable linker flag" and "implemented in both". Both are harmless.
+- **The network guard is a safety net, not a sandbox.** It checks the direct caller of socket functions; code inside a process can always work around that. The pinned SHA-256s are what guarantee the audited release is what runs. A new InjectionNext version needs new hashes.
+- **Expected warnings in the log (with `--verbose`):** "EMIT_FRONTEND_COMMAND_LINES" / "-interposable" hints and "implemented in both". All harmless.
+- **InjectionNext.app must be closed.** If it runs, the app connects to it instead of running standalone (the script warns).
 
 ## Not verified directly (based on how it works)
 - `.xcworkspace` projects (CocoaPods/Tuist) and projects with several app schemes. The code paths exist, but no such project was available to test.
 - Running under a real Xcode 26 install (only Xcode 27.2 is on this Mac). Checked by review and simulation; see step 8.
-- Hot reload on an Intel Mac with InjectionIII.app running. Only the warning was tested.
+- Hot reload on an Intel Mac. Only the warning was tested.
 - The individual "needs restart" cases in `HOT_RELOAD.md` §5 (cells, `lazy var collectionView` layout, initial values) weren't run one by one.
 - The "no simulator open → boot and open DeviceHub" path was tested with faked `simctl` only.
 
@@ -280,4 +308,5 @@ The user picked this from the suggestion list (it was an open item).
 - [ ] **Option 3: automatic restart on structural changes.** Detect added or removed stored properties on save. Not built; it would be a heuristic, so it could restart when it didn't need to.
 - [ ] Optional: keep the current screen across a restart. This would need code in the app.
 - [ ] Optional app-side tweak so Home layout changes hot reload: `collectionView.setCollectionViewLayout(makeLayout(), animated: false)` in `setupUI()`.
-- [ ] If a future Xcode breaks InjectionIII, evaluate [InjectionNext](https://github.com/johnno1962/InjectionNext).
+- [x] Move to [InjectionNext](https://github.com/johnno1962/InjectionNext) (D18).
+- [ ] When InjectionNext publishes a release after 2.0.2RC6: pin its hashes and re-check its messages against `log-filter.pl`.

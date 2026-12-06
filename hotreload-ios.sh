@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# hotreload-ios: hot reload any iOS app in the Simulator with InjectionIII,
+# hotreload-ios: hot reload any iOS app in the Simulator with InjectionNext,
 # without adding anything to the project.
 #
 #   cd MyApp && hotreload-ios            build, launch with hot reload, stream logs
 #   hotreload-ios launch                 relaunch the last build (no rebuild)
-#   hotreload-ios setup                  only download InjectionIII + build the helper
+#   hotreload-ios setup                  only download InjectionNext + build the helper
 #   hotreload-ios uninstall [--all]      remove the command and downloads (--all: this folder too)
 #   hotreload-ios --help                 all options
 #
@@ -19,12 +19,13 @@
 #      the app scheme, and the app target's bundle id from its build settings.
 #   2. Builds with xcodebuild, passing the settings injection needs on the
 #      command line (the project file is never edited):
-#        EMIT_FRONTEND_COMMAND_LINES=YES  (InjectionIII reads compile commands from the build log)
+#        EMIT_FRONTEND_COMMAND_LINES=YES  (InjectionNext reads compile commands from the build log)
 #        OTHER_LDFLAGS += -Xlinker -interposable  (lets struct/final methods be replaced)
-#   3. Launches the app with DYLD_INSERT_LIBRARIES set to InjectionIII's
-#      iOSInjection bundle and the AutoReload helper. You don't need
-#      `Bundle(path:).load()` in your code, and you don't need to open InjectionIII.app:
-#      the bundle runs in "standalone" mode, watching files and recompiling
+#   3. Launches the app with DYLD_INSERT_LIBRARIES set to InjectionNext's
+#      iOSInjection bundle and the AutoReload helper. You don't need the
+#      InjectionNext package or `Bundle(path:).load()` in your code, and you don't
+#      need to open InjectionNext.app: when the bundle finds no app to connect to,
+#      it runs "standalone" (InjectionLite), watching files and recompiling
 #      inside the simulator.
 #   4. Edit a .swift file in any editor and save: the change is injected and the
 #      visible screen is rebuilt.
@@ -39,15 +40,15 @@ die() { err "$*"; exit 1; }
 
 usage() {
     cat <<'EOF'
-hotreload-ios: hot reload an iOS app in the Simulator with InjectionIII (no project changes)
+hotreload-ios: hot reload an iOS app in the Simulator with InjectionNext (no project changes)
 
 Usage:  hotreload-ios [run|launch|setup|uninstall] [options]
 
 Commands:
   run       (default) build, install and launch with hot reload
   launch    reinstall and relaunch the last build, without building
-  setup     only download InjectionIII and build the helper
-  uninstall remove the hotreload-ios command and the InjectionIII download
+  setup     only download InjectionNext and build the helper
+  uninstall remove the hotreload-ios command and the InjectionNext download
             (asks first; --all also deletes the tool folder, -y skips the question)
 
 Options:
@@ -55,7 +56,7 @@ Options:
   -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
       --sim UDID            simulator to run on (default: the open one, or ask)
   -c, --configuration NAME  build configuration (default: Debug)
-  -v, --verbose             also show InjectionIII's raw log lines
+  -v, --verbose             also show InjectionNext's raw log lines
       --all                 with uninstall: also delete the tool folder
   -y, --yes                 with uninstall: don't ask for confirmation
   -h, --help                show this help
@@ -64,7 +65,7 @@ While it runs:  r = restart app (rebuild changed files)   q = quit
 Saving a new or renamed .swift file rebuilds and relaunches the app by itself (AUTO_RESTART=0 turns that off).
 
 Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, AUTO_RESTART, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
-  HOTRELOAD_NETWORK_GUARD=0 (let InjectionIII use the network), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
+  HOTRELOAD_NETWORK_GUARD=0 (let InjectionNext use the network), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
@@ -108,18 +109,21 @@ while (( $# )); do
     shift
 done
 
-INJECTION_VERSION="${INJECTION_VERSION:-5.2.1RC5}"
-CACHE_DIR="$HOME/Library/Caches/InjectionIII-cli"
+PINNED_VERSION="2.0.2RC6"   # the audited release (hashes below)
+INJECTION_VERSION="${INJECTION_VERSION:-$PINNED_VERSION}"
+CACHE_DIR="$HOME/Library/Caches/InjectionNext-cli"
+OLD_CACHE_DIR="$HOME/Library/Caches/InjectionIII-cli"   # used before the move to InjectionNext
 if [[ -z "${INJECTION_APP:-}" ]]; then
-    if [[ -d /Applications/InjectionIII.app ]]; then
-        INJECTION_APP=/Applications/InjectionIII.app
+    if [[ -d /Applications/InjectionNext.app ]]; then
+        INJECTION_APP=/Applications/InjectionNext.app
     else
-        INJECTION_APP="$CACHE_DIR/$INJECTION_VERSION/InjectionIII.app"
+        INJECTION_APP="$CACHE_DIR/$INJECTION_VERSION/InjectionNext.app"
     fi
 fi
 INJECTION_LIB="$INJECTION_APP/Contents/Resources/iOSInjection.bundle/iOSInjection"
 HELPER_LIB="$CACHE_DIR/AutoReload.dylib"
 DERIVED_DATA="$HOME/Library/Developer/Xcode/DerivedData"
+SIM_PLATFORM_DEV="$(xcode-select -p 2>/dev/null || echo /Applications/Xcode.app/Contents/Developer)/Platforms/iPhoneSimulator.platform/Developer"
 
 # MARK: - Small helpers
 
@@ -142,34 +146,43 @@ choose() {
 
 is_interactive() { [[ -t 0 && -t 1 ]]; }
 
-# MARK: - InjectionIII + helper
+# MARK: - InjectionNext + helper
 
-# InjectionIII's standalone mode (used here, with no InjectionIII.app running)
-# only works on Apple Silicon. hw.optional.arm64 is 1 on Apple Silicon even when
-# the shell runs under Rosetta.
+# Standalone mode (used here, with no InjectionNext.app running) is only tested
+# on Apple Silicon. hw.optional.arm64 is 1 on Apple Silicon even when the shell
+# runs under Rosetta.
 check_mac() {
     if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != "1" ]]; then
-        err "This is an Intel Mac. InjectionIII's standalone mode only works on Apple Silicon."
-        err "Open $INJECTION_APP and choose the project folder in its menu before saving files,"
-        err "otherwise the app launches but changes won't be injected."
+        err "This is an Intel Mac. hotreload-ios is only tested on Apple Silicon. If saves aren't injected,"
+        err "open InjectionNext.app and pick the project folder with its \"…or Watch Project\" menu item."
+    fi
+}
+
+# While InjectionNext.app runs, the bundle connects to it instead of running
+# standalone, so this command's file watcher, status lines and first-save fix
+# don't apply.
+check_injection_app_not_running() {
+    if pgrep -xq InjectionNext; then
+        err "InjectionNext.app is running. Your app will connect to it instead of hot reloading through this command."
+        err "Quit InjectionNext.app (menu bar icon › Quit), then press r."
     fi
 }
 
 ensure_injection() {
     if [[ -f "$INJECTION_LIB" ]]; then return; fi
-    log "Downloading InjectionIII $INJECTION_VERSION → $(dirname "$INJECTION_APP")"
+    log "Downloading InjectionNext $INJECTION_VERSION → $(dirname "$INJECTION_APP")"
     local dest; dest="$(dirname "$INJECTION_APP")"
     mkdir -p "$dest"
-    local zip="$dest/InjectionIII.app.zip" expected actual
+    local zip="$dest/InjectionNext.zip" expected actual
     curl -fL --proto '=https' --tlsv1.2 --progress-bar -o "$zip" \
-        "https://github.com/johnno1962/InjectionIII/releases/download/$INJECTION_VERSION/InjectionIII.app.zip"
+        "https://github.com/johnno1962/InjectionNext/releases/download/$INJECTION_VERSION/InjectionNext.zip"
     # Check the download before unpacking it.
     expected="$(known_zip_sha256 "$INJECTION_VERSION")"
     if [[ -n "$expected" ]]; then
         actual="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
         if [[ "$actual" != "$expected" ]]; then
             rm -f "$zip"
-            die "The InjectionIII download doesn't match the published release (SHA-256 $actual, expected $expected). Nothing was installed."
+            die "The InjectionNext download doesn't match the published release (SHA-256 $actual, expected $expected). Nothing was installed."
         fi
     fi
     ditto -x -k "$zip" "$dest"
@@ -177,37 +190,38 @@ ensure_injection() {
     [[ -f "$INJECTION_LIB" ]] || die "iOSInjection bundle not found in $INJECTION_APP"
 }
 
-# MARK: - Security checks on InjectionIII
+# MARK: - Security checks on InjectionNext
 #
-# InjectionIII's code runs inside your app, so before each launch the files that
+# InjectionNext's code runs inside your app, so before each launch the files that
 # get loaded are checked:
-#   - Known release (5.2.1RC5): the two loaded binaries must match the published
+#   - Known release (PINNED_VERSION): the loaded binary must match the published
 #     release byte for byte (SHA-256). Any change, e.g. tampering in the cache
 #     folder, stops the launch.
 #   - Any other copy (INJECTION_APP / INJECTION_VERSION): it must carry a valid
-#     Apple signature from InjectionIII's author (Team ID below), and it must not
+#     Apple signature from InjectionNext's author (Team ID below), and it must not
 #     use the higher-level network APIs (URLSession etc.) that the guard can't
 #     attribute to it.
-# At runtime, NetworkGuard.c (in the helper) only lets InjectionIII reach this Mac.
+# At runtime, NetworkGuard.c (in the helper) only lets InjectionNext reach this Mac.
 
 INJECTION_TEAM_ID="9V5A8WE85E"   # Developer ID Application: John Holdsworth
 
-# SHA-256 of InjectionIII.app.zip as published on GitHub (the release's asset digest).
+# SHA-256 of InjectionNext.zip as published on GitHub (the release's asset digest).
 known_zip_sha256() {
     case "$1" in
-        5.2.1RC5) echo 37eae7b0b5d47d908232b9e6691e20a5e3fbc346953df3dc180b8531aa2b4e9c ;;
+        2.0.2RC6) echo d15862e31df0cffa893cfa37900f60ced957bb3554fcded475af35e4352b52f8 ;;
     esac
 }
 
 # SHA-256 of the binaries the app loads, taken from that same release.
+# (SwiftTrace is built into iOSInjection in InjectionNext; there are no frameworks.)
+KNOWN_BINARY_COUNT=1
 known_binary_sha256() {
     case "$1" in
-        iOSInjection) echo 02e54e8348ce5620021c344918b3daf6c83a74d84205e9d786c7aa1d9520e83e ;;
-        SwiftTrace)   echo a25ac5f3a8fa4bbf328f86c09839463b51e2e2916ed7f7a978bcb05df583f329 ;;
+        iOSInjection) echo 9dd8120efbad0074093591fa0c12604038230b1e54193d22cbdf05f969a7484c ;;
     esac
 }
 
-# Prints the code files inside the iOSInjection bundle (the binary + its frameworks).
+# Prints the code files inside the iOSInjection bundle (the binary + any frameworks).
 injection_binaries() {
     local bundle; bundle="$(dirname "$INJECTION_LIB")"
     echo "$INJECTION_LIB"
@@ -216,7 +230,7 @@ injection_binaries() {
 
 verify_injection() {
     if [[ "${HOTRELOAD_SKIP_VERIFY:-}" == 1 ]]; then
-        err "Not checking the InjectionIII files (HOTRELOAD_SKIP_VERIFY=1)."
+        err "Not checking the InjectionNext files (HOTRELOAD_SKIP_VERIFY=1)."
         return 0
     fi
     local bundle file name expected actual all_known=1 count=0
@@ -229,32 +243,32 @@ verify_injection() {
         if [[ -z "$expected" || "$actual" != "$expected" ]]; then
             all_known=0
             # A file with a known name but different content is only acceptable
-            # when using a different InjectionIII on purpose.
-            if [[ -n "$expected" && "$INJECTION_APP" == "$CACHE_DIR/5.2.1RC5/"* ]]; then
-                die "InjectionIII file changed since download: $file
-  Delete $CACHE_DIR/5.2.1RC5 and run hotreload-ios setup to download it again."
+            # when using a different InjectionNext on purpose.
+            if [[ -n "$expected" && "$INJECTION_APP" == "$CACHE_DIR/$PINNED_VERSION/"* ]]; then
+                die "InjectionNext file changed since download: $file
+  Delete $CACHE_DIR/$PINNED_VERSION and run hotreload-ios setup to download it again."
             fi
         fi
     done < <(injection_binaries)
-    (( count == 2 && all_known )) && return 0
+    (( count == KNOWN_BINARY_COUNT && all_known )) && return 0
 
     # Not the pinned release: check who signed it and which network APIs it uses.
     local team
     codesign --verify --deep --strict "$bundle" 2>/dev/null \
-        || die "InjectionIII at $INJECTION_APP has no valid code signature, so it may have been modified. Not loading it."
+        || die "InjectionNext at $INJECTION_APP has no valid code signature, so it may have been modified. Not loading it."
     team="$(codesign -dv "$bundle" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
     [[ "$team" == "$INJECTION_TEAM_ID" ]] \
-        || die "InjectionIII at $INJECTION_APP is signed by team '${team:-none}', not by InjectionIII's author ($INJECTION_TEAM_ID). Not loading it."
+        || die "InjectionNext at $INJECTION_APP is signed by team '${team:-none}', not by InjectionNext's author ($INJECTION_TEAM_ID). Not loading it."
     local apis=""
     while IFS= read -r file; do
         apis+="$(nm -u "$file" 2>/dev/null | grep -E 'NSURLSession|NSURLConnection|URLSession|CFNetwork|CFStream|CFSocket|CFHTTP|_nw_|Network10|WebSocket' | sort -u || true)"
     done < <(injection_binaries)
     if [[ -n "$apis" ]]; then
-        err "This InjectionIII uses network APIs that hotreload-ios can't restrict:"
+        err "This InjectionNext uses network APIs that hotreload-ios can't restrict:"
         printf '   %s\n' $(sort -u <<<"$apis" | head -10) >&2
-        die "Not loading it. Use the default release ($INJECTION_VERSION in $CACHE_DIR), or set HOTRELOAD_SKIP_VERIFY=1 if you trust this copy."
+        die "Not loading it. Use the default release ($PINNED_VERSION in $CACHE_DIR), or set HOTRELOAD_SKIP_VERIFY=1 if you trust this copy."
     fi
-    log "InjectionIII at $INJECTION_APP: signed by its author; not the audited release, the network guard still applies."
+    log "InjectionNext at $INJECTION_APP: signed by its author; not the audited release, the network guard still applies."
 }
 
 ensure_helper() {
@@ -324,11 +338,11 @@ load_project_file() {
     log "Using settings from $file"
 }
 
-# InjectionIII's file watcher ignores some locations; warn early.
+# InjectionNext's file watcher ignores some locations; warn early.
 check_project_location() {
     case "$PROJECT_DIR/" in
         "$HOME/Library/"*|/tmp/*|/private/tmp/*|/private/var/*|*/.*/*)
-            err "InjectionIII ignores files under ~/Library, /tmp and hidden folders, so saves in"
+            err "InjectionNext ignores files under ~/Library, /tmp and hidden folders, so saves in"
             err "$PROJECT_DIR won't be injected. Move the project to a normal folder (e.g. ~/Developer)." ;;
     esac
 }
@@ -525,7 +539,7 @@ xcodebuild_run() {
 }
 
 # Prints the app target's .swift files (inside the project folder) whose compile
-# command is in none of the build logs. InjectionIII can only recompile a file
+# command is in none of the build logs. InjectionNext can only recompile a file
 # it finds there, and a build only logs the files it actually compiled.
 files_missing_compile_commands() {
     local file_list logged
@@ -549,7 +563,7 @@ build_app() {
     missing="$(files_missing_compile_commands)"
     if [[ -n "$missing" ]]; then
         count="$(wc -l <<<"$missing" | tr -d ' ')"
-        log "Recompiling $count file(s) so InjectionIII can find their compile commands"
+        log "Recompiling $count file(s) so InjectionNext can find their compile commands"
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
         missing="$(files_missing_compile_commands)"
@@ -569,15 +583,15 @@ APP_PID=""          # pid of `simctl launch --console-pty`; it lives as long as 
 LAUNCHED_AT=0
 CRASH_WINDOW="${CRASH_WINDOW:-10}"   # an app that stops sooner than this after launch isn't auto-restarted
 
-# InjectionIII ignores the first file change after each launch (it uses it to
+# InjectionNext ignores the first file change after each launch (it uses it to
 # find the build log). log-filter.pl writes a throwaway file into this private
-# folder once InjectionIII is ready, so your first real save injects.
+# folder once InjectionNext is ready, so your first real save injects.
 # The folder is per session: other sessions don't watch it.
 PRIME_DIR="$CACHE_DIR/prime/$$"
 
-# log-filter.pl appends a saved file here when InjectionIII can't compile it
+# log-filter.pl appends a saved file here when InjectionNext can't compile it
 # because it isn't in the last build (a new or renamed file); watch_app then
-# rebuilds and relaunches. Outside PRIME_DIR, so InjectionIII doesn't watch it.
+# rebuilds and relaunches. Outside PRIME_DIR, so InjectionNext doesn't watch it.
 NEW_FILES="$CACHE_DIR/prime/$$.new-files"
 NOT_IN_TARGET=""    # files a rebuild didn't add to the app target, one per line; cleared by r
 
@@ -588,21 +602,25 @@ start_app() {
     # SIMCTL_CHILD_* variables are passed to the app process inside the simulator.
     # stdin is /dev/null so the key reader below keeps the terminal.
     # The app's output goes through log-filter.pl: your print/NSLog lines pass
-    # unchanged, InjectionIII's lines become one status line per save.
+    # unchanged, InjectionNext's lines become one status line per save.
     # $! is still simctl's pid (the filter runs in a process substitution).
+    # The bundle links XCTest (InjectionNext can re-run tests after an injection);
+    # its copy_bundle.sh copies XCTest into the app, here dyld finds it in Xcode.
     SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$INJECTION_LIB:$HELPER_LIB" \
-    SIMCTL_CHILD_INJECTION_STANDALONE=1 \
+    SIMCTL_CHILD_DYLD_FALLBACK_FRAMEWORK_PATH="$SIM_PLATFORM_DEV/Library/Frameworks:/Library/Frameworks:/System/Library/Frameworks" \
+    SIMCTL_CHILD_DYLD_FALLBACK_LIBRARY_PATH="$SIM_PLATFORM_DEV/usr/lib:/usr/local/lib:/usr/lib" \
     SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" \
-    SIMCTL_CHILD_INJECTION_DERIVED_DATA="$DERIVED_DATA" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_DIR="$(dirname "$INJECTION_LIB")" \
     SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
         > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
+              HR_PROJECT_DIR="$PROJECT_DIR" \
               perl "$TOOL_DIR/log-filter.pl") 2>&1 &
     APP_PID=$!
     LAUNCHED_AT=$(date +%s)
     log "Launching with hot reload…   Keys: r = restart app · q = quit"
+    check_injection_app_not_running
 }
 
 stop_app() {
@@ -644,7 +662,7 @@ in_app_target() {
 }
 
 # A saved .swift file that isn't in the last build (a new or renamed file) can't
-# be injected: InjectionIII has no compile command for it. log-filter.pl lists
+# be injected: InjectionNext has no compile command for it. log-filter.pl lists
 # such files in NEW_FILES; rebuild and relaunch once for them. A file the rebuild
 # doesn't add to the app target (a test file, a file not ticked for the target)
 # only gets a message from then on, until you press r.
@@ -753,7 +771,10 @@ uninstall() {
 
     for link in ${links[@]+"${links[@]}"}; do items+=("command   $link"); done
     if [[ -d "$CACHE_DIR" ]]; then
-        items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionIII + helper)")
+        items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionNext + helper)")
+    fi
+    if [[ -d "$OLD_CACHE_DIR" ]]; then
+        items+=("download  $OLD_CACHE_DIR ($(du -sh "$OLD_CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionIII from older versions)")
     fi
     if (( ARG_ALL )); then
         # Refuse anything that doesn't look like this tool's folder.
@@ -790,13 +811,14 @@ uninstall() {
     fi
 
     for link in ${links[@]+"${links[@]}"}; do rm -f "$link"; done
-    rm -rf "$CACHE_DIR"
-    log "Removed the hotreload-ios command and the InjectionIII download."
+    rm -rf "$CACHE_DIR" "$OLD_CACHE_DIR"
+    log "Removed the hotreload-ios command and the InjectionNext download."
 
     echo "   Not touched (remove them yourself if you like):"
-    if [[ -d /Applications/InjectionIII.app ]]; then
-        echo "   - /Applications/InjectionIII.app (installed separately, not by this tool)"
-    fi
+    local app
+    for app in /Applications/InjectionNext.app /Applications/InjectionIII.app; do
+        if [[ -d "$app" ]]; then echo "   - $app (installed separately, not by this tool)"; fi
+    done
     echo "   - .hotreload-ios files in your projects"
     echo "   - the PATH line for ~/.local/bin in ~/.zshrc, if you added it (other tools may use it)"
     if (( ARG_ALL )); then

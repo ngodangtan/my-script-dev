@@ -1,10 +1,10 @@
-// AutoReload.m: development helper for InjectionIII hot reload.
+// AutoReload.m: development helper for InjectionNext hot reload.
 //
 // hotreload-ios.sh compiles this into a small simulator dylib and loads it into the
-// app with DYLD_INSERT_LIBRARIES, next to InjectionIII's iOSInjection bundle.
+// app with DYLD_INSERT_LIBRARIES, next to InjectionNext's iOSInjection bundle.
 // The app target never links or contains it.
 //
-// InjectionIII swaps in new code but can't know what to re-run to redraw the UI.
+// InjectionNext swaps in new code but can't know what to re-run to redraw the UI.
 // After every injection this helper rebuilds the screen on top: it removes the
 // view controller's subviews and runs viewDidLoad/viewWillAppear/viewDidAppear
 // again. Because it reacts to every injection, saving any file (a view
