@@ -61,7 +61,8 @@ Options:
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
 
-Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION.
+Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
+  HOTRELOAD_NETWORK_GUARD=0 (let InjectionIII use the network), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
@@ -156,24 +157,116 @@ ensure_injection() {
     log "Downloading InjectionIII $INJECTION_VERSION → $(dirname "$INJECTION_APP")"
     local dest; dest="$(dirname "$INJECTION_APP")"
     mkdir -p "$dest"
-    local zip="$dest/InjectionIII.app.zip"
-    curl -fL --progress-bar -o "$zip" \
+    local zip="$dest/InjectionIII.app.zip" expected actual
+    curl -fL --proto '=https' --tlsv1.2 --progress-bar -o "$zip" \
         "https://github.com/johnno1962/InjectionIII/releases/download/$INJECTION_VERSION/InjectionIII.app.zip"
+    # Check the download before unpacking it.
+    expected="$(known_zip_sha256 "$INJECTION_VERSION")"
+    if [[ -n "$expected" ]]; then
+        actual="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
+        if [[ "$actual" != "$expected" ]]; then
+            rm -f "$zip"
+            die "The InjectionIII download doesn't match the published release (SHA-256 $actual, expected $expected). Nothing was installed."
+        fi
+    fi
     ditto -x -k "$zip" "$dest"
     rm -f "$zip"
     [[ -f "$INJECTION_LIB" ]] || die "iOSInjection bundle not found in $INJECTION_APP"
 }
 
+# MARK: - Security checks on InjectionIII
+#
+# InjectionIII's code runs inside your app, so before each launch the files that
+# get loaded are checked:
+#   - Known release (5.2.1RC5): the two loaded binaries must match the published
+#     release byte for byte (SHA-256). Any change, e.g. tampering in the cache
+#     folder, stops the launch.
+#   - Any other copy (INJECTION_APP / INJECTION_VERSION): it must carry a valid
+#     Apple signature from InjectionIII's author (Team ID below), and it must not
+#     use the higher-level network APIs (URLSession etc.) that the guard can't
+#     attribute to it.
+# At runtime, NetworkGuard.c (in the helper) only lets InjectionIII reach this Mac.
+
+INJECTION_TEAM_ID="9V5A8WE85E"   # Developer ID Application: John Holdsworth
+
+# SHA-256 of InjectionIII.app.zip as published on GitHub (the release's asset digest).
+known_zip_sha256() {
+    case "$1" in
+        5.2.1RC5) echo 37eae7b0b5d47d908232b9e6691e20a5e3fbc346953df3dc180b8531aa2b4e9c ;;
+    esac
+}
+
+# SHA-256 of the binaries the app loads, taken from that same release.
+known_binary_sha256() {
+    case "$1" in
+        iOSInjection) echo 02e54e8348ce5620021c344918b3daf6c83a74d84205e9d786c7aa1d9520e83e ;;
+        SwiftTrace)   echo a25ac5f3a8fa4bbf328f86c09839463b51e2e2916ed7f7a978bcb05df583f329 ;;
+    esac
+}
+
+# Prints the code files inside the iOSInjection bundle (the binary + its frameworks).
+injection_binaries() {
+    local bundle; bundle="$(dirname "$INJECTION_LIB")"
+    echo "$INJECTION_LIB"
+    find "$bundle/Frameworks" -type f -perm -u+x -path '*.framework/*' ! -name '*.h' 2>/dev/null || true
+}
+
+verify_injection() {
+    if [[ "${HOTRELOAD_SKIP_VERIFY:-}" == 1 ]]; then
+        err "Not checking the InjectionIII files (HOTRELOAD_SKIP_VERIFY=1)."
+        return 0
+    fi
+    local bundle file name expected actual all_known=1 count=0
+    bundle="$(dirname "$INJECTION_LIB")"
+    while IFS= read -r file; do
+        count=$((count + 1))
+        name="$(basename "$file")"
+        expected="$(known_binary_sha256 "$name")"
+        actual="$(shasum -a 256 "$file" | cut -d' ' -f1)"
+        if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+            all_known=0
+            # A file with a known name but different content is only acceptable
+            # when using a different InjectionIII on purpose.
+            if [[ -n "$expected" && "$INJECTION_APP" == "$CACHE_DIR/5.2.1RC5/"* ]]; then
+                die "InjectionIII file changed since download: $file
+  Delete $CACHE_DIR/5.2.1RC5 and run hotreload-ios setup to download it again."
+            fi
+        fi
+    done < <(injection_binaries)
+    (( count == 2 && all_known )) && return 0
+
+    # Not the pinned release: check who signed it and which network APIs it uses.
+    local team
+    codesign --verify --deep --strict "$bundle" 2>/dev/null \
+        || die "InjectionIII at $INJECTION_APP has no valid code signature, so it may have been modified. Not loading it."
+    team="$(codesign -dv "$bundle" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    [[ "$team" == "$INJECTION_TEAM_ID" ]] \
+        || die "InjectionIII at $INJECTION_APP is signed by team '${team:-none}', not by InjectionIII's author ($INJECTION_TEAM_ID). Not loading it."
+    local apis=""
+    while IFS= read -r file; do
+        apis+="$(nm -u "$file" 2>/dev/null | grep -E 'NSURLSession|NSURLConnection|URLSession|CFNetwork|CFStream|CFSocket|CFHTTP|_nw_|Network10|WebSocket' | sort -u || true)"
+    done < <(injection_binaries)
+    if [[ -n "$apis" ]]; then
+        err "This InjectionIII uses network APIs that hotreload-ios can't restrict:"
+        printf '   %s\n' $(sort -u <<<"$apis" | head -10) >&2
+        die "Not loading it. Use the default release ($INJECTION_VERSION in $CACHE_DIR), or set HOTRELOAD_SKIP_VERIFY=1 if you trust this copy."
+    fi
+    log "InjectionIII at $INJECTION_APP: signed by its author; not the audited release, the network guard still applies."
+}
+
 ensure_helper() {
-    local src="$TOOL_DIR/AutoReload.m"
-    if [[ -f "$HELPER_LIB" && "$HELPER_LIB" -nt "$src" ]]; then return; fi
+    local srcs=("$TOOL_DIR/AutoReload.m" "$TOOL_DIR/NetworkGuard.c") src fresh=1
+    for src in "${srcs[@]}"; do
+        [[ -f "$HELPER_LIB" && "$HELPER_LIB" -nt "$src" ]] || fresh=0
+    done
+    (( fresh )) && return 0
     log "Building AutoReload helper"
     mkdir -p "$CACHE_DIR"
-    xcrun -sdk iphonesimulator clang -fobjc-arc -dynamiclib -Werror \
+    xcrun -sdk iphonesimulator clang -fobjc-arc -dynamiclib -Werror -Wall \
         -arch arm64 -arch x86_64 -mios-simulator-version-min=15.0 \
         -framework UIKit -framework Foundation \
         -install_name @rpath/AutoReload.dylib \
-        -o "$HELPER_LIB" "$src"
+        -o "$HELPER_LIB" "${srcs[@]}"
 }
 
 # MARK: - Project
@@ -489,6 +582,9 @@ start_app() {
     SIMCTL_CHILD_INJECTION_STANDALONE=1 \
     SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" \
     SIMCTL_CHILD_INJECTION_DERIVED_DATA="$DERIVED_DATA" \
+    SIMCTL_CHILD_HOTRELOAD_GUARD_DIR="$(dirname "$INJECTION_LIB")" \
+    SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
+    SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
         > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" \
               perl "$TOOL_DIR/log-filter.pl") 2>&1 &
@@ -672,14 +768,14 @@ case "$COMMAND" in
     uninstall)
         uninstall; exit 0 ;;
     setup)
-        ensure_injection; ensure_helper; log "Ready: $INJECTION_APP" ;;
+        ensure_injection; verify_injection; ensure_helper; log "Ready: $INJECTION_APP" ;;
     launch)
-        ensure_injection; ensure_helper; check_mac
+        ensure_injection; verify_injection; ensure_helper; check_mac
         prepare_project; ensure_simulator; load_build_settings
         install_app || exit 1
         start_app; watch_app ;;
     run)
-        ensure_injection; ensure_helper; check_mac
+        ensure_injection; verify_injection; ensure_helper; check_mac
         prepare_project; ensure_simulator; load_build_settings
         stop_app   # a running copy's file watcher would react to the build
         if build_app && install_app; then

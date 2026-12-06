@@ -46,6 +46,13 @@ With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
 > the injection settings, and only its launch loads InjectionIII.
 
+## Security
+
+InjectionIII runs inside your app, so hotreload-ios checks it twice. Before each launch, its files must match
+the published release's SHA-256 (or carry its author's Apple signature). While the app runs, a guard stops
+InjectionIII's code from connecting anywhere except this Mac (`🛡 Blocked InjectionIII: …`). Details:
+[HOT_RELOAD.md → Security](HOT_RELOAD.md#security-injectioniii-cant-send-data-off-this-mac).
+
 ## Works with
 - `.xcodeproj` and `.xcworkspace` (CocoaPods / SPM). The app target is found from the scheme.
 - **UIKit** screens are rebuilt after each save.
@@ -58,6 +65,7 @@ With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionIII's become one status line per save; also makes InjectionIII's ignored first change so your first save works |
+| [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionIII's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |

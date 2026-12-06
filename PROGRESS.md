@@ -214,6 +214,27 @@ User request (features 1 and 4 from the suggestion list). Design in DECISIONS D1
 | Automatic restart, then first save | injected in 0.6s |
 | Quit | no leftover processes; prime folder removed |
 
+## 2026-12-06: Network protection for InjectionIII (D16)
+
+The user asked for protection in case the library sends data to the internet.
+
+- **Audit of 5.2.1RC5:** the zip matches GitHub's published SHA-256, and the app is validly signed by InjectionIII's author (Team ID `9V5A8WE85E`). The cached copy is identical to a fresh download. It imports only low-level socket functions (no URLSession or CFNetwork); its only hosts are localhost (`:8898`, `:8899`) and multicast discovery for real devices.
+- **Added:** download and per-launch SHA-256 checks (`verify_injection` in `hotreload-ios.sh`), and `NetworkGuard.c` built into the helper, so InjectionIII's code may only reach this Mac.
+- **Tested** (iPhone 16 Pro Max simulator, `~/hotreload-selftest`, not the user's session):
+
+| Case | Result |
+|---|---|
+| Real session with the guard on | Only `connect to 127.0.0.1:8898` (allowed); `Hot reload ready`; save → `🔥 Injected HomeViewController.swift in 1.9s` |
+| Probe posing as InjectionIII: connect 192.0.2.1:443, sendto multicast, DNS lookup of example.com | all blocked, one `🛡 Blocked InjectionIII: …` line each |
+| Same probe: 127.0.0.1, localhost | allowed |
+| Same probe: bind to 0.0.0.0 | moved to 127.0.0.1 |
+| Same calls from the app's own code | all allowed, unchanged |
+| `HOTRELOAD_NETWORK_GUARD=0` | guard off, message printed |
+| One byte changed in the cached `iOSInjection` | launch refused: `InjectionIII file changed since download` |
+| Modified copy via `INJECTION_APP` | refused: no valid code signature |
+| Untouched copy via `INJECTION_APP` | accepted |
+| Download with the wrong content (fake curl) | refused before unpacking, nothing installed |
+
 ---
 
 ## Known limitations
@@ -223,6 +244,7 @@ User request (features 1 and 4 from the suggestion list). Design in DECISIONS D1
 - **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
 - **After a restart the app opens on Home.** Your place in the app isn't kept.
 - **Any stop the script didn't cause counts as a crash.** Swiping the app away also triggers a restart.
+- **The network guard is a safety net, not a sandbox.** It checks the direct caller of socket functions; code inside a process can always work around that. The pinned SHA-256s are what guarantee the audited release is what runs. A new InjectionIII version needs new hashes.
 - **Expected warnings in the log:** "-interposable linker flag" and "implemented in both". Both are harmless.
 
 ## Not verified directly (based on how it works)

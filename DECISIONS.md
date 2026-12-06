@@ -218,3 +218,41 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - The prime file in DerivedData: worked, but every other running session would see it too.
   - Timing in bash: 1 s resolution in bash 3.2.
 - **Consequences.** App output passes through one more process. Lines are passed on as soon as they end; a partial line (e.g. `print(…, terminator: "")`) appears after 0.25 s of quiet.
+
+## D16. Keep InjectionIII from sending data off the Mac
+**Date:** 2026-12-06
+- **Context.** The user asked for protection in case the library sends data to the internet. InjectionIII's
+  `iOSInjection` bundle (and its `SwiftTrace` framework) is a third-party binary loaded into the app, so it can
+  read anything the app can.
+- **Findings (release 5.2.1RC5).**
+  - The downloaded zip matches GitHub's published asset digest (`sha256:37eae7b0…`). The app is signed with
+    "Developer ID Application: John Holdsworth" (Team ID `9V5A8WE85E`), and `codesign --verify --deep --strict` passes.
+  - `iOSInjection` imports only low-level networking: `socket`, `connect`, `bind`, `listen`, `sendto`,
+    `recvfrom`, `gethostbyname2`, `inet_addr`. It has no URLSession, CFNetwork or Network.framework symbols.
+    `SwiftTrace` imports no networking at all.
+  - Its strings show `:8898` (InjectionIII.app on the Mac), `http://localhost:8899` and a multicast
+    "Broadcasting … to locate Injection host" used to find a Mac from a real device. No other hosts.
+- **Decision: two layers.**
+  1. **File check (supply chain).** The download is compared with the pinned zip SHA-256 *before* unpacking,
+     and `curl` is limited to HTTPS (TLS 1.2+). Before every `run`/`launch`/`setup`, the loaded binaries are
+     compared with pinned SHA-256s. Any other copy (`INJECTION_APP`, `/Applications/InjectionIII.app`, another
+     `INJECTION_VERSION`) must pass `codesign --verify --deep --strict` with Team ID `9V5A8WE85E`, and it must
+     not import higher-level network APIs that the guard can't attribute to it. `HOTRELOAD_SKIP_VERIFY=1` skips this.
+  2. **Runtime guard (`NetworkGuard.c`, built into `AutoReload.dylib`).** It uses dyld interposing (`__DATA,__interpose`)
+     on `connect`, `connectx`, `sendto`, `sendmsg`, `bind`, `gethostbyname(2)` and `getaddrinfo`. If the direct
+     caller (`__builtin_return_address(0)` → `dladdr`) is inside the iOSInjection bundle, only loopback, Unix
+     sockets and `localhost` are allowed. Name lookups are blocked too, because a DNS query already leaks the name.
+     A bind to "any address" is rewritten to loopback. Each blocked destination is printed once (`🛡 Blocked InjectionIII: …`).
+     `HOTRELOAD_NETWORK_GUARD=0` turns it off.
+- **Rejected alternatives.**
+  - Checking the whole call stack instead of the direct caller. App code that runs during a reload (for example
+    `viewDidLoad` called after an injection notification) has InjectionIII frames below it, so the app's own
+    requests would be blocked.
+  - A macOS firewall (pf) or Little Snitch rule. Simulator apps use the Mac's network stack as the app's own
+    process, so it would cut off the app too, and it needs root.
+  - Patching the InjectionIII binary: that breaks its signature and the file check.
+- **Consequences.**
+  - The app's own networking is unchanged; injected code (your recompiled files) isn't part of the bundle, so it isn't restricted either.
+  - It's a safety net, not a sandbox: code in the same process can bypass any in-process check (raw syscalls,
+    calling through another library). The pinned hashes are what guarantee that the code is the audited release.
+  - A new InjectionIII version needs new pinned hashes (and a fresh look at its imports) to count as audited.

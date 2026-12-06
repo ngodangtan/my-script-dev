@@ -231,6 +231,8 @@ After a restart the app opens on its first screen, so navigate back to the scree
 | `INJECTION_APP` | `/Applications/InjectionIII.app` if present, otherwise the cached download | Use a specific InjectionIII.app |
 | `INJECTION_VERSION` | `5.2.1RC5` | Release to download |
 | `CRASH_WINDOW` | `10` | Seconds after launch during which a stop counts as a start-up crash (not restarted automatically) |
+| `HOTRELOAD_NETWORK_GUARD` | `1` | `0` turns off the network guard (see section 6, "Security"); for troubleshooting only |
+| `HOTRELOAD_SKIP_VERIFY` | unset | `1` skips the check of InjectionIII's files before launch; only for a copy you trust |
 
 ### Which simulator it runs on
 
@@ -329,6 +331,38 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 
 Nothing from these tools is in the app target, so Release builds and archives aren't affected.
 
+### Security: InjectionIII can't send data off this Mac
+
+InjectionIII's code runs **inside your app**, where it can see everything the app can. Two checks keep it
+from sending anything to the internet:
+
+1. **Before every launch, the files are checked.** The download must match the SHA-256 that GitHub publishes for
+   release 5.2.1RC5, and it's checked *before* it's unpacked. Before each launch, the two binaries the app
+   loads (`iOSInjection` and `SwiftTrace`) must still match that release byte for byte. If anything changed,
+   the launch stops:
+   ```
+   ✗ InjectionIII file changed since download: …/iOSInjection
+   ```
+   A different copy (`INJECTION_APP`, `INJECTION_VERSION`, or `/Applications/InjectionIII.app`) must have a
+   valid Apple signature from InjectionIII's author (Team ID `9V5A8WE85E`), and it must not use URLSession or
+   other higher-level network APIs.
+2. **While the app runs, a network guard** (`NetworkGuard.c`, built into the helper) wraps `connect`, `sendto`,
+   `sendmsg`, `bind` and the name lookups. When InjectionIII's own code calls them, it may only reach **this
+   Mac** (`127.0.0.1`, `::1`, `localhost`). Anything else is refused and printed once:
+   ```
+   🛡 Blocked InjectionIII: connect to 203.0.113.7:443 (only this Mac is allowed)
+   ```
+   A server socket it opens on "all interfaces" is moved to `127.0.0.1`, so other machines can't connect to it.
+   **Your app's own networking is not affected.** With `--verbose`, the connections it allows are listed too.
+
+What the audited release does on the network: it imports only the low-level socket functions (no URLSession).
+In the Simulator it tries `localhost:8898` (InjectionIII.app, which isn't running), and the code that searches
+the local network for a Mac is meant for real devices. So the guard normally prints nothing.
+
+Limits: the guard tells callers apart by which binary called the function directly. That covers how
+InjectionIII talks to the network, but it isn't a sandbox: code inside a process can always get around an
+in-process check. The file check is what makes sure the code is the published, audited release.
+
 ---
 
 ## 7. Troubleshooting
@@ -354,6 +388,9 @@ Nothing from these tools is in the app target, so Release builds and archives ar
 | `No schemes found` | Xcode creates schemes when the project is first opened. Open it in Xcode once, or share a scheme. |
 | `InjectionIII ignores files under ~/Library, /tmp and hidden folders…` | Move the project to a normal folder such as `~/Developer` or `~/Desktop`. |
 | SwiftUI screen doesn't update | Expected; see "SwiftUI screens" in section 5. |
+| `✗ InjectionIII file changed since download` | The cached InjectionIII doesn't match the release. Delete `~/Library/Caches/InjectionIII-cli/5.2.1RC5` and run `hotreload-ios setup` to download it again. |
+| `✗ … has no valid code signature` / `… is signed by team …` | The InjectionIII given by `INJECTION_APP` (or in `/Applications`) was modified or isn't from InjectionIII's author. Remove it to use the checked download. |
+| `🛡 Blocked InjectionIII: …` | InjectionIII tried to reach another machine and was stopped. Hot reload still works. If you need it (e.g. you run InjectionIII.app on another Mac), run with `HOTRELOAD_NETWORK_GUARD=0`. |
 | You built or ran from Xcode (⌘R) in between | Xcode's build doesn't use the injection settings. Press **`r`** (or run the script again) before using hot reload. |
 
 For more detail, show InjectionIII's raw lines with `--verbose`, and add `SIMCTL_CHILD_INJECTION_DETAIL=1`
