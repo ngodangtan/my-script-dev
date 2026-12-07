@@ -286,3 +286,51 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 - **Consequences.** A file that isn't in the app target costs one wasted rebuild per session. Deleting a file
   still needs `r`, because InjectionIII doesn't report deletions. The restart has the usual cost: the app opens
   on its first screen.
+
+## D18. Move from InjectionIII to InjectionNext
+**Date:** 2026-12-06
+- **Context.** The user asked to switch the library to [InjectionNext](https://github.com/johnno1962/InjectionNext),
+  the author's successor to InjectionIII. InjectionIII 5.2.1RC5 (June 2026) is its last release; InjectionNext
+  gets the active work (2.0.2RC6, November 2026, and new InjectionLite fixes in December 2026).
+- **Findings.**
+  - InjectionNext's documented setup is to launch Xcode from InjectionNext.app and add its Swift package, both
+    of which this tool avoids. But its prebuilt `iOSInjection.bundle` (in the app's Resources) can be loaded
+    with `DYLD_INSERT_LIBRARIES` like InjectionIII's. It first connects to InjectionNext.app on `127.0.0.1:8887`;
+    when nothing answers it prints `Unable to connect to app, running standalone…` and starts **InjectionLite**,
+    which works like InjectionIII's standalone mode: an FSEvents watcher inside the simulator, compile commands
+    from the build log, the same `INJECTION_DIRECTORIES` and `INJECTION_BUNDLE_NOTIFICATION`.
+  - It still ignores the first file change (used to backdate the event stream and find the build log), so the
+    prime file is still needed.
+  - The bundle is one binary (SwiftTrace is built in). It links `XCTest` and `libXCTestSwiftSupport` through
+    `@rpath`, not weakly; the rpaths include `/Applications/Xcode.app/…`. InjectionNext's `copy_bundle.sh`
+    copies XCTest into the app.
+  - Its messages differ: prefix `🔥 ` (was `💉`), `🔄 [X.swift] Recompiling` with only the file name,
+    `✅ Hot reload complete`, `❌ Compilation failed:` reported **twice** per save (it retries once after
+    re-reading the logs when it had a cached command), and a new file gives `Falling back to "builtin"…` then
+    `⚠️ Valid object path not found` instead of `Could not locate compile command`.
+  - Security: zip digest on GitHub `sha256:d15862e3…`; app and bundle signed by Team ID `9V5A8WE85E` (same
+    author); `iOSInjection` imports only `socket`, `connect`, `bind`, `listen` (no URLSession, CFNetwork or
+    Network.framework). The MCP server in the app's Resources is a separate program and isn't loaded into the app.
+- **Decision.**
+  - Pin **2.0.2RC6** (the newest release, tested here with Xcode 27.2) with its zip and `iOSInjection` SHA-256s.
+    Other copies still go through the signature + import check from D16. 2.0.1 (the newest non-RC) passes that check.
+  - Same launch model: `DYLD_INSERT_LIBRARIES` + `INJECTION_DIRECTORIES`. `INJECTION_STANDALONE` and
+    `INJECTION_DERIVED_DATA` are dropped (InjectionNext doesn't read them; standalone is automatic).
+  - Point dyld at the selected Xcode's XCTest with `DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`
+    (with the default fallback folders kept after it), so an Xcode that isn't at `/Applications/Xcode.app` works.
+  - `log-filter.pl` rewritten for the new messages. A failed compile is held until InjectionNext's retry is
+    done, so it's reported once. For a new file it finds the full path itself (newest file with that name in
+    the project folder, skipping hidden folders, `DerivedData`, `Pods`, `build`), because the message only
+    names the file. The prime file is now `hotreload-ios-prime.swift`, and its lines are ignored by name, in
+    case a later InjectionLite stops ignoring the first change (upstream commit "Avoid skipping first event").
+  - Warn when InjectionNext.app is running, because the bundle would connect to it instead of running standalone.
+  - Cache folder renamed to `~/Library/Caches/InjectionNext-cli`; `uninstall` also removes the old `InjectionIII-cli`.
+- **Rejected alternatives.**
+  - InjectionNext's normal mode (Xcode launched from InjectionNext.app, compile commands taken from Xcode's
+    output): faster for big projects, but it needs the app running and Xcode launched from it, which breaks
+    "one command, any editor".
+  - Its Swift package or `copy_bundle.sh` build phase: changes the project.
+  - Blocking port 8887 in the network guard to force standalone mode even when the app runs: that mixes "where
+    may it connect" with "which mode", and quietly breaks the app for someone who wants InjectionNext.app. A warning is clearer.
+- **Consequences.** Same behaviour for the user, with one extra rule: keep InjectionNext.app closed. A new
+  InjectionNext version needs new pinned hashes and a check of its messages against `log-filter.pl`.

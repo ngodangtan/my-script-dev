@@ -1,6 +1,6 @@
 # hotreload-ios
 
-Hot reload **any iOS app** in the Simulator with [InjectionIII](https://github.com/johnno1962/InjectionIII),
+Hot reload **any iOS app** in the Simulator with [InjectionNext](https://github.com/johnno1962/InjectionNext),
 **without adding anything to the project**: no package, no code, no build-setting changes.
 One command, run from the project folder.
 
@@ -10,8 +10,9 @@ One command, run from the project folder.
 ~/Developer/hotreload-ios/install.sh
 ```
 
-This links `~/.local/bin/hotreload` to this folder (which must be on your `PATH`), downloads
-InjectionIII 5.2.1RC5 to `~/Library/Caches/InjectionIII-cli/` and builds the helper.
+This links `~/.local/bin/hotreload-ios` to this folder (which must be on your `PATH`), downloads
+InjectionNext 2.0.2RC6 to `~/Library/Caches/InjectionNext-cli/` and builds the helper.
+You don't need to open InjectionNext.app or launch Xcode from it; keep it closed while you use this command.
 
 ## Use
 
@@ -39,19 +40,19 @@ same terminal.
 
 When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
-Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionIII lines); see `hotreload-ios --help`.
+Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
 Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
 With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
-> the injection settings, and only its launch loads InjectionIII.
+> the injection settings, and only its launch loads InjectionNext.
 
 ## Security
 
-InjectionIII runs inside your app, so hotreload-ios checks it twice. Before each launch, its files must match
+InjectionNext runs inside your app, so hotreload-ios checks it twice. Before each launch, its files must match
 the published release's SHA-256 (or carry its author's Apple signature). While the app runs, a guard stops
-InjectionIII's code from connecting anywhere except this Mac (`🛡 Blocked InjectionIII: …`). Details:
-[HOT_RELOAD.md → Security](HOT_RELOAD.md#security-injectioniii-cant-send-data-off-this-mac).
+InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked InjectionNext: …`). Details:
+[HOT_RELOAD.md → Security](HOT_RELOAD.md#security-injectionnext-cant-send-data-off-this-mac).
 
 ## Works with
 - `.xcodeproj` and `.xcworkspace` (CocoaPods / SPM). The app target is found from the scheme.
@@ -64,9 +65,9 @@ InjectionIII's code from connecting anywhere except this Mac (`🛡 Blocked Inje
 | File | What it is |
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
-| [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionIII's become one status line per save; also makes InjectionIII's ignored first change so your first save works |
-| [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionIII's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
-| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionIII. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
+| [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionNext's become one status line per save; also makes InjectionNext's ignored first change so your first save works |
+| [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionNext's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
+| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |
@@ -82,7 +83,7 @@ InjectionIII's code from connecting anywhere except this Mac (`🛡 Blocked Inje
 When you no longer need it:
 
 ```bash
-hotreload-ios uninstall         # remove the command + downloaded InjectionIII (keeps the tool folder)
+hotreload-ios uninstall         # remove the command + downloaded InjectionNext (keeps the tool folder)
 hotreload-ios uninstall --all   # also delete ~/Developer/hotreload-ios
 ```
 

@@ -1,19 +1,19 @@
-// NetworkGuard.c: keeps InjectionIII's code inside the app from reaching the network.
+// NetworkGuard.c: keeps InjectionNext's code inside the app from reaching the network.
 //
 // hotreload-ios.sh compiles this into AutoReload.dylib, which is loaded into the
-// app next to InjectionIII's iOSInjection bundle. Using dyld interposing, it
-// wraps the socket and name-lookup functions. When the caller is InjectionIII's
-// own code (iOSInjection or its SwiftTrace framework), only this Mac is allowed:
+// app next to InjectionNext's iOSInjection bundle. Using dyld interposing, it
+// wraps the socket and name-lookup functions. When the caller is InjectionNext's
+// own code (the iOSInjection binary, which has SwiftTrace built in), only this Mac is allowed:
 // loopback addresses (127.0.0.0/8, ::1), Unix sockets and the name "localhost".
 // Anything else is refused and printed once:
-//   🛡 Blocked InjectionIII: connect to 203.0.113.7:443 (only this Mac is allowed)
+//   🛡 Blocked InjectionNext: connect to 203.0.113.7:443 (only this Mac is allowed)
 // The app's own calls (and its libraries') pass through unchanged.
 //
 // It identifies the caller by the return address, i.e. the image that called the
-// function directly. InjectionIII calls these functions itself (it doesn't use
+// function directly. InjectionNext calls these functions itself (it doesn't use
 // URLSession), so this covers how it talks to the network. It is a safety net,
 // not a sandbox: code running inside a process can always work around an
-// in-process check. hotreload-ios.sh also checks the InjectionIII files against
+// in-process check. hotreload-ios.sh also checks the InjectionNext files against
 // the published release's checksums before every launch.
 //
 // Environment (set by hotreload-ios.sh, passed to the app with SIMCTL_CHILD_):
@@ -56,7 +56,7 @@ __attribute__((constructor)) static void ng_init(void) {
     verbose = v && strcmp(v, "1") == 0;
 }
 
-// Was the function called directly by InjectionIII's code?
+// Was the function called directly by InjectionNext's code?
 static int from_injection(const void *return_address) {
     if (!guard_dir) return 0;
     Dl_info info;
@@ -104,7 +104,7 @@ static void describe(const struct sockaddr *sa, char *buf, size_t size) {
     }
 }
 
-// Prints each blocked destination once (InjectionIII may retry in a loop).
+// Prints each blocked destination once (InjectionNext may retry in a loop).
 static void report(const char *what, const char *target, int blocked) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     static char seen[32][128];
@@ -119,13 +119,13 @@ static void report(const char *what, const char *target, int blocked) {
     if (count < 32) strcpy(seen[count++], key);
     pthread_mutex_unlock(&lock);
     if (blocked) {
-        fprintf(stderr, "🛡 Blocked InjectionIII: %s %s (only this Mac is allowed)\n", what, target);
+        fprintf(stderr, "🛡 Blocked InjectionNext: %s %s (only this Mac is allowed)\n", what, target);
     } else {
-        fprintf(stderr, "🛡 Allowed InjectionIII: %s %s\n", what, target);
+        fprintf(stderr, "🛡 Allowed InjectionNext: %s %s\n", what, target);
     }
 }
 
-// Checks an address used by InjectionIII. Returns 1 if the call may go ahead.
+// Checks an address used by InjectionNext. Returns 1 if the call may go ahead.
 static int allow_address(const char *what, const struct sockaddr *sa) {
     char target[96];
     int ok = is_loopback(sa);
@@ -191,7 +191,7 @@ static ssize_t ng_sendmsg(int fd, const struct msghdr *msg, int flags) {
 DYLD_INTERPOSE(ng_sendmsg, sendmsg)
 
 // A server socket bound to "any address" would accept connections from other
-// machines. InjectionIII's sockets are moved to loopback instead.
+// machines. InjectionNext's sockets are moved to loopback instead.
 static int ng_bind(int fd, const struct sockaddr *addr, socklen_t len) {
     if (addr && from_injection(__builtin_return_address(0)) && !is_loopback(addr)) {
         if (addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)

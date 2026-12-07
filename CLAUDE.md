@@ -1,0 +1,76 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D18). Read the relevant entry before changing behaviour.
+
+## Commands
+
+There is no build system or test suite. The C/ObjC helper is compiled by the script itself.
+
+```bash
+./install.sh                      # symlink ~/.local/bin/hotreload-ios → hotreload-ios.sh, then run `setup`
+hotreload-ios setup               # download + verify InjectionNext, build AutoReload.dylib
+hotreload-ios                     # in an iOS project folder: build, launch, stream filtered logs (r = restart, q = quit)
+hotreload-ios launch              # relaunch last build without rebuilding
+hotreload-ios -v                  # also show InjectionNext's raw lines (useful when changing log-filter.pl)
+hotreload-ios uninstall [--all] [-y]
+
+bash -n hotreload-ios.sh          # syntax checks
+perl -c log-filter.pl
+```
+
+`ensure_helper` rebuilds `AutoReload.dylib` whenever `AutoReload.m` or `NetworkGuard.c` is newer than the dylib, so the next `hotreload-ios setup` or run picks up changes. `-Werror -Wall` is on.
+
+You can test `log-filter.pl` offline by piping captured console lines into it, with `HR_PRIME_DIR`, `HR_BUNDLE_ID`, `HR_PROJECT_DIR` and `HR_NEW_FILES` set as `start_app` sets them.
+
+**Live testing (DECISIONS.md D11):**
+- Use a throwaway copy of a project at `~/hotreload-selftest`. Not under `/tmp` (symlinked paths don't match the build log), not under `~/Library`, and not in a hidden folder.
+- Use a separate, newly created simulator. Never touch simulators the user already has booted.
+- Delete the copy, its DerivedData and the simulator afterwards.
+- Use `expect` for key presses (`r`/`q`) and `pkill -SEGV` (filtered by the test simulator's UDID) to force crashes.
+
+## Architecture
+
+The pieces only make sense together:
+
+- **`hotreload-ios.sh`** is the whole pipeline.
+  - Find the project, pick the scheme and simulator.
+  - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable`.
+  - Make sure every source file has a compile command in a build log (`files_missing_compile_commands`).
+  - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
+    - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
+    - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
+    - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
+    - the network-guard variables
+  - The app's console is piped through `log-filter.pl`.
+  - `watch_app` loops on the `r`/`q` keys, restarts after a crash (with a crash-loop guard), and rebuilds/relaunches when the filter reports a new or renamed file through `HR_NEW_FILES`.
+  - Settings priority: flags > env vars > `.hotreload-ios` file in the project (KEY=VALUE) > auto-detection.
+- **InjectionNext is downloaded, never vendored.**
+  - It's cached in `~/Library/Caches/InjectionNext-cli/<version>/`.
+  - `PINNED_VERSION` (2.0.2RC6) is the audited release. `known_zip_sha256` and `known_binary_sha256` hold its hashes, and `KNOWN_BINARY_COUNT` must match the number of Mach-O files `injection_binaries` finds.
+  - Any other copy (a different `INJECTION_VERSION`, or `/Applications/InjectionNext.app`) must pass `codesign --verify --deep --strict` with Team ID `9V5A8WE85E` and an `nm -u` check for network APIs.
+  - **When bumping the version:** download it, re-audit, update the pin and both hash tables, then re-check `log-filter.pl` against the new log lines.
+- **`log-filter.pl`** turns InjectionNext's multi-line output into one status line per save. It is tightly coupled to InjectionNext's exact log strings (all prefixed `🔥 `). It:
+  - writes a throwaway "prime" file once the `Watching for source changes under` line appears, because InjectionLite ignores the first FS event after launch;
+  - de-duplicates InjectionLite's retry of a failed compile;
+  - matches `🔥 AutoReload:` lines before the generic `🔥 ` handler;
+  - resolves a bare file name (`[Foo.swift] Recompiling`) to a full path for the new-file restart.
+
+  Upstream log wording changes break this file first.
+- **`AutoReload.m` + `NetworkGuard.c`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
+  - AutoReload listens for `INJECTION_BUNDLE_NOTIFICATION`. It resets `disposeBag` through Swift ABI symbols (RxSwift, D7) and rebuilds the visible UIKit screen, leaving SwiftUI screens alone.
+  - NetworkGuard uses dyld `__interpose`. For callers whose return address is inside the iOSInjection bundle directory, it allows loopback/Unix sockets only. App code is untouched. Turn it off with `HOTRELOAD_NETWORK_GUARD=0`.
+- **InjectionNext.app must not be running.** If it is, the bundle connects to it on port 8887 instead of running standalone. `check_injection_app_not_running` warns about this.
+
+## Conventions
+
+- **Documentation:**
+  - Every behaviour change gets a dated entry in `PROGRESS.md`, including what was tested, with results.
+  - A design choice gets a new `D<n>` entry in `DECISIONS.md` (context, decision, rejected alternatives, consequences).
+  - User-facing behaviour is documented in `HOT_RELOAD.md`, the full guide. `README.md` is the short overview.
+  - Keep all four consistent with the script.
+- The script runs under `set -euo pipefail`. Inside loops, use `if …; then …; fi` rather than `[[ … ]] && …`, so a false test doesn't abort the script.
+- Supported setup: Apple Silicon (Intel only gets a warning), Xcode 16.3+ (27.x tested).
