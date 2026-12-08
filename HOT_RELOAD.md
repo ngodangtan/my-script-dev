@@ -441,7 +441,7 @@ It lists what it will remove and asks `Remove? [y/N]` first. Add `--yes` (`-y`) 
 | Tool folder `~/Developer/hotreload-ios` | kept, so you can run `install.sh` again later | deleted |
 
 Safety checks:
-- It refuses while `hotreload-ios` is still running in another terminal. Press `q` there first.
+- If `hotreload-ios` is still running in another terminal, the list shows it as `session … stopped first`. After you answer `y` (or with `--yes`), it stops that session the same way `q` does: the app is closed and its temporary files are removed. A session in the middle of a build has its build stopped too. One that still hasn't stopped after 10 seconds is force-stopped, and its app may stay open in the Simulator. Answering `n` leaves it running.
 - With `--all` it warns if the folder has uncommitted changes or commits not pushed to GitHub, because those would be lost.
 - It only removes links that point to this tool; other files in `~/.local/bin` are left alone.
 

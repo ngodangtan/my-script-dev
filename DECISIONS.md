@@ -347,3 +347,17 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - A separate `VERSION` file: one more file to keep in sync, and the script would have to find and read it before it can print help.
   - Using only the git commit: not readable, and missing when the folder is copied without `.git`.
 - **Consequences.** Every released change bumps `TOOL_VERSION` and gets a `PROGRESS.md` entry that names the new version. Git tags (`v1.0.0`) can mark releases; none is created yet.
+
+## D20. `uninstall` stops running sessions instead of refusing
+**Date:** 2026-12-08
+- **Context.** `uninstall` refused while `hotreload-ios` ran in another terminal, so you had to find that terminal, press `q`, and run `uninstall` again. The user asked for it to close those sessions by itself.
+- **Decision.**
+  - Running sessions are part of what `uninstall` lists (`session … (pid, tty): stopped first`) and they're covered by the same `Remove? [y/N]` / `--yes`. Answering `n` leaves them running.
+  - Each session is stopped the way `q` does it: `TERM` makes its `trap quit` terminate the app in the Simulator and remove its temporary files. This happens before the command link and the cache (which holds `AutoReload.dylib` and the prime folder) are deleted.
+  - Bash runs a trap only when the foreground command ends. So a session still running after 3 s (usually in `xcodebuild`) also gets `TERM` for everything it started, which lets its `quit` run. Anything still alive after 10 s is killed with `KILL`, and a message says its app may still be open.
+  - Only each session's main shell is targeted. Its subshells (log filter, key reader) end with it, and signalling them first would look like an app crash to `watch_app`.
+- **Rejected alternatives.**
+  - Keep refusing: safe, but it's exactly the extra round trip the user asked to remove.
+  - `KILL` straight away: the app would stay running in the Simulator with InjectionNext loaded, and the prime folder and new-file list would be left behind.
+  - A separate `--force` flag: the confirmation prompt already asks for consent, and a second flag would be one more interface to keep stable (D19).
+- **Consequences.** `uninstall` can take up to about 10 s when a session is busy. Sessions are found by command line (`hotreload(-ios)?(.sh)?`), as before, so a session started from another copy of the tool is stopped too.

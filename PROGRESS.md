@@ -27,7 +27,7 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
-| Version | **1.0.0** (`hotreload-ios --version`; D19) |
+| Version | **1.1.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -295,6 +295,30 @@ Not tested: the `InjectionNext.app is running` warning with the app actually run
 | `hotreload-ios --help` | ✅ Version in the first line, `version` listed |
 | `hotreload-ios setup` | ✅ Ready line shows 1.0.0 |
 | `bash -n` | ✅ |
+
+## 2026-12-08: `uninstall` stops running sessions (1.1.0, D20)
+- Before, `hotreload-ios uninstall` refused while a session ran in another terminal ("Quit it (press q), then run uninstall again").
+- Now the running sessions appear in the "This will remove" list as `session … (pid N, ttysNNN): stopped first`. After `y` or `--yes`, they are stopped before anything is deleted:
+  1. `TERM` to each session's main shell, which runs its `quit` (terminates the app, removes the prime folder).
+  2. After 3 s, `TERM` to everything a session that's still running started (for example `xcodebuild`), because bash runs the trap only when the foreground command ends.
+  3. After 10 s in total, `KILL` for what's left, with a message that its app may still be open.
+- `running_sessions` now returns only each session's main pid; its subshells (whose parent also matches) are left out.
+- Answering `n` (or no terminal and no `--yes`) still changes nothing, sessions included.
+- Version 1.1.0 (new behaviour, no interface removed).
+
+Tested in a copy of the tool with a fake `$HOME` and `PATH=/usr/bin:/bin`. In the copy, `running_sessions` was narrowed to fake sessions so the two real sessions running on this Mac were never touched (they were still running afterwards). The fake sessions were run under `expect` and copy `watch_app`: `trap quit INT TERM`, a background subshell, and `read -rsn1 -t 1`.
+
+| Test | Result |
+|---|---|
+| No terminal, no `--yes` | ✅ Lists the sessions, refuses, nothing stopped |
+| Answer `n` | ✅ "Nothing removed", sessions still running |
+| `--yes`, idle session | ✅ Its `quit` ran (marker file written) |
+| `--yes`, session in a 600 s foreground "build" | ✅ Child got `TERM` after 3 s, then its `quit` ran |
+| `--yes`, session that ignores `TERM` (itself and its child) | ✅ Killed after ~10 s, "Had to force-stop" message, no processes left |
+| Command link and cache removed after the sessions stopped; second run | ✅ "Nothing to remove" |
+| `bash -n` | ✅ |
+
+Not tested: against a real session running an app in the Simulator (the clean path is the same `quit` that `q` and Ctrl-C use).
 
 ## Known limitations
 

@@ -36,7 +36,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.0.0"
+TOOL_VERSION="1.1.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -54,7 +54,8 @@ Commands:
   launch    reinstall and relaunch the last build, without building
   setup     only download InjectionNext and build the helper
   uninstall remove the hotreload-ios command and the InjectionNext download
-            (asks first; --all also deletes the tool folder, -y skips the question)
+            (asks first; stops hotreload-ios running in other terminals;
+             --all also deletes the tool folder, -y skips the question)
   version   print this tool's version and the InjectionNext release it uses
 
 Options:
@@ -763,20 +764,72 @@ tool_links() {
     done | awk '!seen[$0]++'
 }
 
-# Other hotreload-ios sessions still running (not this uninstall).
+# Other hotreload-ios sessions still running (not this uninstall): the pid of
+# each session's main shell. Its subshells (key reader, process substitutions)
+# are left out; they end with it.
 running_sessions() {
-    ps -Ao pid=,command= | awk -v me=$$ \
-        '$1 != me && /hotreload(-ios)?(\.sh)?( |$)/ && !/ uninstall/ && !/awk /'
+    ps -Ao pid=,ppid=,command= | awk -v me=$$ '
+        $1 != me && /hotreload(-ios)?(\.sh)?( |$)/ && !/ uninstall/ && !/awk / { parent[$1] = $2 }
+        END { for (p in parent) if (!(parent[p] in parent)) print p }'
+}
+
+# A process and everything it started, children first.
+process_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null || true); do process_tree "$child"; done
+    echo "$1"
+}
+
+# Which of the given pids are still running, in SESSIONS_ALIVE; waits up to
+# $1 tenths of a second for all of them to end.
+SESSIONS_ALIVE=()
+wait_sessions() {
+    local tenths="$1" pid i; shift
+    for i in $(seq 0 3 "$tenths"); do
+        SESSIONS_ALIVE=()
+        for pid in "$@"; do
+            if kill -0 "$pid" 2>/dev/null; then SESSIONS_ALIVE+=("$pid"); fi
+        done
+        (( ${#SESSIONS_ALIVE[@]} )) || return 0
+        sleep 0.3
+    done
+    return 1
+}
+
+# Signal everything the given sessions started (not the sessions themselves).
+signal_children() {
+    local sig="$1" pid child; shift
+    for pid in "$@"; do
+        while IFS= read -r child; do
+            if [[ "$child" != "$pid" ]]; then kill "-$sig" "$child" 2>/dev/null || true; fi
+        done < <(process_tree "$pid")
+    done
+}
+
+# Stop other sessions the way q does: TERM runs their quit(), which terminates
+# the app and removes their temporary files (D20). Bash runs that trap only when
+# its foreground command ends, so a session still busy after 3 s (in a build)
+# also gets TERM for what it started; one still running after 10 s is killed.
+stop_sessions() {
+    log "Stopping hotreload-ios in the other terminal(s)…"
+    kill -TERM "$@" 2>/dev/null || true
+    wait_sessions 30 "$@" && return 0
+    signal_children TERM "${SESSIONS_ALIVE[@]}"
+    wait_sessions 70 "${SESSIONS_ALIVE[@]}" && return 0
+    local stuck=("${SESSIONS_ALIVE[@]}")
+    signal_children KILL "${stuck[@]}"
+    kill -KILL "${stuck[@]}" 2>/dev/null || true
+    err "Had to force-stop session(s) ${stuck[*]}; their app may still be open in the Simulator."
 }
 
 uninstall() {
-    local links=() items=() link
+    local links=() items=() sessions=() link pid
     while IFS= read -r link; do [[ -n "$link" ]] && links+=("$link"); done < <(tool_links)
+    while IFS= read -r pid; do [[ -n "$pid" ]] && sessions+=("$pid"); done < <(running_sessions)
 
-    if [[ -n "$(running_sessions)" ]]; then
-        die "hotreload-ios is still running in another terminal. Quit it (press q), then run uninstall again."
-    fi
-
+    for pid in ${sessions[@]+"${sessions[@]}"}; do
+        items+=("session   hotreload-ios running in another terminal (pid $pid, $(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ' || true)): stopped first")
+    done
     for link in ${links[@]+"${links[@]}"}; do items+=("command   $link"); done
     if [[ -d "$CACHE_DIR" ]]; then
         items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionNext + helper)")
@@ -817,6 +870,8 @@ uninstall() {
         read -r -p "   Remove? [y/N] " answer || true
         [[ "$answer" == [yY]* ]] || { log "Nothing removed."; return 0; }
     fi
+
+    if (( ${#sessions[@]} )); then stop_sessions "${sessions[@]}"; fi
 
     for link in ${links[@]+"${links[@]}"}; do rm -f "$link"; done
     rm -rf "$CACHE_DIR" "$OLD_CACHE_DIR"

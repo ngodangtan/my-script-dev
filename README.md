@@ -88,4 +88,4 @@ hotreload-ios uninstall         # remove the command + downloaded InjectionNext 
 hotreload-ios uninstall --all   # also delete ~/Developer/hotreload-ios
 ```
 
-It shows what it will remove and asks first (`--yes` skips the question). Details: [HOT_RELOAD.md → Removing it](HOT_RELOAD.md#8-removing-it).
+It shows what it will remove and asks first (`--yes` skips the question). If `hotreload-ios` is still running in another terminal, it stops it first. Details: [HOT_RELOAD.md → Removing it](HOT_RELOAD.md#8-removing-it).
