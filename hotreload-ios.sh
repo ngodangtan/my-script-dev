@@ -36,7 +36,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.1.0"
+TOOL_VERSION="1.1.1"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -386,27 +386,25 @@ choose_container() {
     fi
 }
 
-# Picks the scheme: --scheme, SCHEME, .hotreload-ios, the only one, or ask
-# (the scheme named like the project is offered first).
+# Picks the scheme: --scheme, SCHEME, .hotreload-ios, the only one, or ask.
+# Only app schemes are offered (D21): a scheme whose .xcscheme file launches an
+# .app. In a CocoaPods workspace that hides every pod's scheme. The scheme named
+# like the project is offered first.
 choose_scheme() {
     SCHEME_NAME="${ARG_SCHEME:-${SCHEME:-$FILE_SCHEME}}"
     [[ -n "$SCHEME_NAME" ]] && return 0
-    local schemes=() line base
-    base="$(basename "${CONTAINER%.*}")"
-    while IFS= read -r line; do [[ -n "$line" ]] && schemes+=("$line"); done < <(
-        xcodebuild -list -json "${CONTAINER_ARGS[@]}" 2>/dev/null | /usr/bin/python3 -c '
-import json, sys
-try:
-    info = json.load(sys.stdin)
-except ValueError:
-    sys.exit()
-schemes = (info.get("workspace") or info.get("project") or {}).get("schemes", [])
-base = sys.argv[1]
-# The scheme named like the project first, then the rest; CocoaPods schemes last.
-schemes.sort(key=lambda s: (s != base, s.startswith("Pods-"), s.lower()))
-print("\n".join(schemes))
-' "$base" || true)
+    local schemes=() line hidden=0
+    while IFS= read -r line; do
+        if [[ "$line" == HIDDEN=* ]]; then
+            hidden="${line#HIDDEN=}"
+        elif [[ -n "$line" ]]; then
+            schemes+=("$line")
+        fi
+    done < <(xcodebuild -list -json "${CONTAINER_ARGS[@]}" 2>/dev/null | list_app_schemes "$CONTAINER" || true)
     (( ${#schemes[@]} > 0 )) || die "No schemes found in $(basename "$CONTAINER"). Open it in Xcode once (or share a scheme) and try again."
+    if (( hidden > 0 )); then
+        log "Showing app schemes only; $hidden other schemes (pods, tests, frameworks) hidden. Use --scheme NAME for one of those."
+    fi
     if (( ${#schemes[@]} == 1 )) || ! is_interactive; then
         SCHEME_NAME="${schemes[0]}"
         (( ${#schemes[@]} == 1 )) || log "Several schemes; using $SCHEME_NAME (use --scheme to choose)."
@@ -415,6 +413,91 @@ print("\n".join(schemes))
         SCHEME_NAME="${schemes[$PICKED]}"
         log "Tip: add SCHEME=$SCHEME_NAME to $PROJECT_DIR/.hotreload-ios to skip this question."
     fi
+}
+
+# Reads `xcodebuild -list -json` on stdin; prints the schemes to offer, one per
+# line, then HIDDEN=<n>. $1 = the .xcworkspace or .xcodeproj.
+#   app:   its .xcscheme (shared or user, in the container or any project the
+#          workspace references) launches an .app → offered.
+#   dep:   in a project under a Pods/ folder, or named Pods-* → hidden.
+#   other: anything else (framework/test scheme, or a scheme Xcode generates on
+#          the fly, which has no file) → offered only if there's no app scheme.
+# If nothing is left, every scheme is offered, so a scheme is never lost.
+list_app_schemes() {
+    /usr/bin/python3 -c '
+import glob, json, os, sys
+import xml.etree.ElementTree as ET
+
+container = sys.argv[1].rstrip("/")
+try:
+    info = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+schemes = (info.get("workspace") or info.get("project") or {}).get("schemes", [])
+
+def resolve(location, group_dir, ws_dir):
+    kind, _, path = location.partition(":")
+    if kind == "group":
+        return os.path.join(group_dir, path)
+    if kind == "container":
+        return os.path.join(ws_dir, path)
+    if kind == "absolute":
+        return path
+    return None
+
+projects = []
+if container.endswith(".xcodeproj"):
+    projects.append(container)
+else:
+    ws_dir = os.path.dirname(container)
+    def walk(node, group_dir):
+        for child in node:
+            loc = resolve(child.get("location", ""), group_dir, ws_dir)
+            if child.tag == "Group":
+                walk(child, loc or group_dir)
+            elif child.tag == "FileRef" and loc and loc.endswith(".xcodeproj"):
+                projects.append(os.path.normpath(loc))
+    try:
+        walk(ET.parse(os.path.join(container, "contents.xcworkspacedata")).getroot(), ws_dir)
+    except (OSError, ET.ParseError):
+        pass
+
+# Scheme name → (file, project). Shared schemes win over user schemes.
+files = {}
+for owner in [container] + projects:
+    for sub in ("xcshareddata/xcschemes", "xcuserdata/*.xcuserdatad/xcschemes"):
+        for f in sorted(glob.glob(os.path.join(glob.escape(owner), sub, "*.xcscheme"))):
+            files.setdefault(os.path.basename(f)[:-len(".xcscheme")], (f, owner))
+
+def launches_app(path):
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return False
+    refs = root.findall("./LaunchAction/BuildableProductRunnable/BuildableReference")
+    if not refs:
+        refs = [e.find("BuildableReference") for e in root.findall("./BuildAction/BuildActionEntries/BuildActionEntry")
+                if e.get("buildForRunning") == "YES"]
+    return any(r is not None and (r.get("BuildableName") or "").endswith(".app") for r in refs)
+
+def is_dep(name, owner):
+    if name.startswith("Pods-"):
+        return True
+    return owner is not None and "Pods" in os.path.relpath(owner, os.path.dirname(container)).split(os.sep)[:-1]
+
+apps, others = [], []
+for s in schemes:
+    f, owner = files.get(s, (None, None))
+    if f and launches_app(f):
+        apps.append(s)
+    elif not is_dep(s, owner):
+        others.append(s)
+offered = apps or others or schemes
+base = os.path.basename(container).rsplit(".", 1)[0]
+offered.sort(key=lambda s: (s != base, s.lower()))
+print("\n".join(offered))
+print("HIDDEN=%d" % (len(schemes) - len(offered)))
+' "$1"
 }
 
 # Reads the app target's build settings: built app path, bundle id, build logs

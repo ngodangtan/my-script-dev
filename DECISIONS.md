@@ -361,3 +361,17 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - `KILL` straight away: the app would stay running in the Simulator with InjectionNext loaded, and the prime folder and new-file list would be left behind.
   - A separate `--force` flag: the confirmation prompt already asks for consent, and a second flag would be one more interface to keep stable (D19).
 - **Consequences.** `uninstall` can take up to about 10 s when a session is busy. Sessions are found by command line (`hotreload(-ios)?(.sh)?`), as before, so a session started from another copy of the tool is stopped too.
+
+## D21. List only app schemes
+**Date:** 2026-12-08
+- **Context.** In a CocoaPods workspace `xcodebuild -list` returns every pod's scheme as well as the app's. The picker (D14) only moved `Pods-*` to the end, so the user had to find `MainAppSIT` / `MainAppUAT` among dozens of `Alamofire`, `RxSwift`, … entries, all of which `load_build_settings` would refuse anyway (`does not build an app`).
+- **Decision.**
+  - The scheme names still come from `xcodebuild -list -json` (the authoritative list). Each name is matched to its `.xcscheme` file in the container and in every project `contents.xcworkspacedata` references (`group:`, `container:`, `absolute:` locations, nested groups), shared schemes first, then `xcuserdata`.
+  - A scheme is an **app scheme** if its LaunchAction's runnable is an `.app`, or, with no runnable, a BuildActionEntry with `buildForRunning="YES"` is an `.app`. Only app schemes are offered, the one named like the project first.
+  - Fallbacks so no scheme is lost: if no app scheme has a file, offer schemes that aren't `Pods-*` and aren't in a project under a `Pods/` folder; if that is empty too, offer all. Explicit `--scheme` / `SCHEME` / `.hotreload-ios` bypass the filter entirely.
+  - The number of hidden schemes is logged with a pointer to `--scheme`.
+- **Rejected alternatives.**
+  - Running `-showBuildSettings` per scheme to find the app ones: exact, but one slow `xcodebuild` call per scheme (dozens with pods).
+  - A name blocklist of known pods: never complete.
+  - Running `xcodebuild -list` on each non-Pods project instead of the workspace: more `xcodebuild` calls, and still lists test/framework schemes.
+- **Consequences.** Schemes Xcode generates on the fly (no file) are hidden when an app scheme with a file exists, even if they build an app; `--scheme` still reaches them. A shared scheme for a non-iOS app (macOS demo) is still listed; choosing it fails later with the existing "does not support the iOS Simulator" message.
