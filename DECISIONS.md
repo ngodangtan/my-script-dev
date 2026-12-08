@@ -334,3 +334,16 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
     may it connect" with "which mode", and quietly breaks the app for someone who wants InjectionNext.app. A warning is clearer.
 - **Consequences.** Same behaviour for the user, with one extra rule: keep InjectionNext.app closed. A new
   InjectionNext version needs new pinned hashes and a check of its messages against `log-filter.pl`.
+
+## D19. Give the tool a version number
+**Date:** 2026-12-06
+- **Context.** The user asked for a version for the tool. Until now only the InjectionNext release was pinned; the tool itself had no number, so a bug report couldn't say which copy was in use.
+- **Decision.**
+  - One `TOOL_VERSION` variable at the top of `hotreload-ios.sh` is the only place the number lives. It starts at **1.0.0**: the tool is in daily use and its commands, options and `.hotreload-ios` keys are stable.
+  - [Semantic versioning](https://semver.org): **major** when a command, option, environment variable or `.hotreload-ios` key is removed or changes meaning; **minor** for a new feature (new command/option, new InjectionNext release pinned); **patch** for fixes that change no interface.
+  - `hotreload-ios version` / `--version` / `-V` prints `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`. The commit (from `git describe --always --dirty`) is shown only when the tool folder is a git checkout, and marks local changes with `-dirty`. The InjectionNext part is the release actually used, so an `INJECTION_VERSION` override shows.
+  - `--help` and `setup`'s "Ready" line show the version too. The normal `run` output doesn't, to keep it short (D15).
+- **Rejected alternatives.**
+  - A separate `VERSION` file: one more file to keep in sync, and the script would have to find and read it before it can print help.
+  - Using only the git commit: not readable, and missing when the folder is copied without `.git`.
+- **Consequences.** Every released change bumps `TOOL_VERSION` and gets a `PROGRESS.md` entry that names the new version. Git tags (`v1.0.0`) can mark releases; none is created yet.

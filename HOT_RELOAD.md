@@ -143,6 +143,7 @@ hotreload-ios                 # (default "run") build + install + launch with ho
 hotreload-ios launch          # reinstall + relaunch the last build, no rebuild
 hotreload-ios setup           # only download InjectionNext and build the helper
 hotreload-ios uninstall       # remove the command and the download (see "Removing it")
+hotreload-ios --version       # this tool's version, the InjectionNext release and the git commit
 hotreload-ios --help          # all options
 ```
 

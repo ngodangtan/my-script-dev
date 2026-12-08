@@ -27,6 +27,7 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
+| Version | **1.0.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -281,6 +282,20 @@ The user asked to switch the library to [InjectionNext](https://github.com/johnn
 
 Not tested: the `InjectionNext.app is running` warning with the app actually running (the check is `pgrep -x InjectionNext`, the app's executable name); a blocked off-Mac connection from the new bundle (the guard code is unchanged and attributes InjectionNext's calls, as the allowed `8887` line shows).
 
+## 2026-12-06: Version number 1.0.0 (D19)
+- `TOOL_VERSION="1.0.0"` at the top of `hotreload-ios.sh`.
+- New `version` command (also `--version`, `-V`): `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`.
+- `--help` starts with the version; `setup` prints `Ready: hotreload-ios 1.0.0 · <InjectionNext path>`.
+- README, HOT_RELOAD.md (Commands) and CLAUDE.md updated.
+
+| Test | Result |
+|---|---|
+| `hotreload-ios --version`, `version`, `-V` (through the `~/.local/bin` link) | ✅ Same line from all three |
+| `INJECTION_VERSION=2.0.1 hotreload-ios -V` | ✅ Shows InjectionNext 2.0.1 |
+| `hotreload-ios --help` | ✅ Version in the first line, `version` listed |
+| `hotreload-ios setup` | ✅ Ready line shows 1.0.0 |
+| `bash -n` | ✅ |
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
@@ -309,4 +324,5 @@ Not tested: the `InjectionNext.app is running` warning with the app actually run
 - [ ] Optional: keep the current screen across a restart. This would need code in the app.
 - [ ] Optional app-side tweak so Home layout changes hot reload: `collectionView.setCollectionViewLayout(makeLayout(), animated: false)` in `setupUI()`.
 - [x] Move to [InjectionNext](https://github.com/johnno1962/InjectionNext) (D18).
+- [ ] Optional: tag releases in git (`v1.0.0`). Not done; waits for the user.
 - [ ] When InjectionNext publishes a release after 2.0.2RC6: pin its hashes and re-check its messages against `log-filter.pl`.

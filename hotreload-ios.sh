@@ -6,6 +6,7 @@
 #   hotreload-ios launch                 relaunch the last build (no rebuild)
 #   hotreload-ios setup                  only download InjectionNext + build the helper
 #   hotreload-ios uninstall [--all]      remove the command and downloads (--all: this folder too)
+#   hotreload-ios --version              this tool's version and the InjectionNext release it uses
 #   hotreload-ios --help                 all options
 #
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
@@ -34,15 +35,19 @@
 # a `.hotreload-ios` file in the project folder (KEY=VALUE lines), auto-detection.
 set -euo pipefail
 
+# This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
+TOOL_VERSION="1.0.0"
+
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
 die() { err "$*"; exit 1; }
 
 usage() {
+    printf 'hotreload-ios %s: ' "$TOOL_VERSION"
     cat <<'EOF'
-hotreload-ios: hot reload an iOS app in the Simulator with InjectionNext (no project changes)
+hot reload an iOS app in the Simulator with InjectionNext (no project changes)
 
-Usage:  hotreload-ios [run|launch|setup|uninstall] [options]
+Usage:  hotreload-ios [run|launch|setup|uninstall|version] [options]
 
 Commands:
   run       (default) build, install and launch with hot reload
@@ -50,6 +55,7 @@ Commands:
   setup     only download InjectionNext and build the helper
   uninstall remove the hotreload-ios command and the InjectionNext download
             (asks first; --all also deletes the tool folder, -y skips the question)
+  version   print this tool's version and the InjectionNext release it uses
 
 Options:
   -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
@@ -59,6 +65,7 @@ Options:
   -v, --verbose             also show InjectionNext's raw log lines
       --all                 with uninstall: also delete the tool folder
   -y, --yes                 with uninstall: don't ask for confirmation
+  -V, --version             same as the version command
   -h, --help                show this help
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
@@ -95,7 +102,8 @@ ARG_PROJECT="" ARG_SCHEME="" ARG_SIM="" ARG_CONFIGURATION=""
 ARG_ALL=0 ARG_YES=0 ARG_VERBOSE=""
 while (( $# )); do
     case "$1" in
-        run|launch|setup|uninstall) COMMAND="$1" ;;
+        run|launch|setup|uninstall|version) COMMAND="$1" ;;
+        -V|--version)       COMMAND="version" ;;
         -p|--project)       ARG_PROJECT="${2:?--project needs a path}"; shift ;;
         -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
         --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
@@ -849,10 +857,14 @@ prepare_project() {
 trap quit INT TERM
 
 case "$COMMAND" in
+    version)
+        commit="$(git -C "$TOOL_DIR" describe --always --dirty 2>/dev/null || true)"
+        printf 'hotreload-ios %s (InjectionNext %s%s)\n' "$TOOL_VERSION" "$INJECTION_VERSION" "${commit:+, commit $commit}"
+        exit 0 ;;
     uninstall)
         uninstall; exit 0 ;;
     setup)
-        ensure_injection; verify_injection; ensure_helper; log "Ready: $INJECTION_APP" ;;
+        ensure_injection; verify_injection; ensure_helper; log "Ready: hotreload-ios $TOOL_VERSION · $INJECTION_APP" ;;
     launch)
         ensure_injection; verify_injection; ensure_helper; check_mac
         prepare_project; ensure_simulator; load_build_settings

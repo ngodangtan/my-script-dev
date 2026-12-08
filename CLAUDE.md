@@ -17,6 +17,7 @@ hotreload-ios                     # in an iOS project folder: build, launch, str
 hotreload-ios launch              # relaunch last build without rebuilding
 hotreload-ios -v                  # also show InjectionNext's raw lines (useful when changing log-filter.pl)
 hotreload-ios uninstall [--all] [-y]
+hotreload-ios --version           # tool version, InjectionNext release, git commit
 
 bash -n hotreload-ios.sh          # syntax checks
 perl -c log-filter.pl
@@ -72,5 +73,6 @@ The pieces only make sense together:
   - A design choice gets a new `D<n>` entry in `DECISIONS.md` (context, decision, rejected alternatives, consequences).
   - User-facing behaviour is documented in `HOT_RELOAD.md`, the full guide. `README.md` is the short overview.
   - Keep all four consistent with the script.
+- **Versioning (D19):** `TOOL_VERSION` at the top of `hotreload-ios.sh` is the only place the version lives. Use semver: major = a command/option/env var/`.hotreload-ios` key removed or changed, minor = new feature or newly pinned InjectionNext release, patch = fix. Bump it with each released change and name the version in its `PROGRESS.md` entry.
 - The script runs under `set -euo pipefail`. Inside loops, use `if …; then …; fi` rather than `[[ … ]] && …`, so a false test doesn't abort the script.
 - Supported setup: Apple Silicon (Intel only gets a warning), Xcode 16.3+ (27.x tested).
