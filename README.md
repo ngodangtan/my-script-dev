@@ -43,7 +43,7 @@ When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunc
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
 `hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem.
 Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
-With several schemes it asks which one; to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
+With several app schemes it asks which one (pod, test and framework schemes are hidden); to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
 > the injection settings, and only its launch loads InjectionNext.
@@ -88,4 +88,4 @@ hotreload-ios uninstall         # remove the command + downloaded InjectionNext 
 hotreload-ios uninstall --all   # also delete ~/Developer/hotreload-ios
 ```
 
-It shows what it will remove and asks first (`--yes` skips the question). Details: [HOT_RELOAD.md → Removing it](HOT_RELOAD.md#8-removing-it).
+It shows what it will remove and asks first (`--yes` skips the question). If `hotreload-ios` is still running in another terminal, it stops it first. Details: [HOT_RELOAD.md → Removing it](HOT_RELOAD.md#8-removing-it).

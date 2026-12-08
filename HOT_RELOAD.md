@@ -174,24 +174,29 @@ then `.hotreload-ios`, then auto-detection. After you answer a question, the scr
 
 ### Projects with several schemes
 
-If the project has more than one scheme and none is set, the command asks:
+If the project has more than one app scheme and none is set, the command asks:
 
 ```
+▸ Showing app schemes only; 9 other schemes (pods, tests, frameworks) hidden. Use --scheme NAME for one of those.
 ▸ Which scheme should be built?
    1) MyApp
    2) MyApp-Dev
    3) MyApp-Staging
-   4) Pods-MyApp
    Choose [1]: 2
 ▸ Tip: add SCHEME=MyApp-Dev to /path/MyApp/.hotreload-ios to skip this question.
 ```
 
-- The scheme named like the project comes first and is the default. CocoaPods `Pods-*` schemes come last.
+- Only app schemes are listed: schemes whose `.xcscheme` file runs an `.app`. In a CocoaPods
+  workspace this hides every pod's scheme (`Alamofire`, `RxSwift`, …) and `Pods-*`, and test and
+  framework schemes are hidden too.
+- Schemes Xcode generates on the fly (no `.xcscheme` file, "Autocreate schemes") are listed only
+  when there is no app scheme with a file. If nothing would be left, every scheme is listed.
+- The scheme named like the project comes first and is the default.
 - To always use one scheme, save it once: `echo 'SCHEME=MyApp-Dev' > .hotreload-ios`.
 - To use a different scheme for one run: `hotreload-ios --scheme MyApp-Staging`.
 - The name must match exactly. `xcodebuild -list` in the project folder shows them.
 - A scheme that doesn't build an app (framework, tests, `Pods-*`) is refused with `Scheme X does not build an app`.
-- Without a terminal to ask in (run from another script), it takes the first scheme in the list
+- Without a terminal to ask in (run from another script), it takes the first app scheme in the list
   and prints `Several schemes; using X (use --scheme to choose)`. Set the scheme explicitly there.
 - If your environments are build configurations in one scheme rather than separate schemes,
   choose the configuration too: `--configuration Staging` or `CONFIGURATION=Staging`. Hot reload
@@ -441,7 +446,7 @@ It lists what it will remove and asks `Remove? [y/N]` first. Add `--yes` (`-y`) 
 | Tool folder `~/Developer/hotreload-ios` | kept, so you can run `install.sh` again later | deleted |
 
 Safety checks:
-- It refuses while `hotreload-ios` is still running in another terminal. Press `q` there first.
+- If `hotreload-ios` is still running in another terminal, the list shows it as `session … stopped first`. After you answer `y` (or with `--yes`), it stops that session the same way `q` does: the app is closed and its temporary files are removed. A session in the middle of a build has its build stopped too. One that still hasn't stopped after 10 seconds is force-stopped, and its app may stay open in the Simulator. Answering `n` leaves it running.
 - With `--all` it warns if the folder has uncommitted changes or commits not pushed to GitHub, because those would be lost.
 - It only removes links that point to this tool; other files in `~/.local/bin` are left alone.
 

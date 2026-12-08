@@ -36,7 +36,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.0.0"
+TOOL_VERSION="1.1.1"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -54,7 +54,8 @@ Commands:
   launch    reinstall and relaunch the last build, without building
   setup     only download InjectionNext and build the helper
   uninstall remove the hotreload-ios command and the InjectionNext download
-            (asks first; --all also deletes the tool folder, -y skips the question)
+            (asks first; stops hotreload-ios running in other terminals;
+             --all also deletes the tool folder, -y skips the question)
   version   print this tool's version and the InjectionNext release it uses
 
 Options:
@@ -385,27 +386,25 @@ choose_container() {
     fi
 }
 
-# Picks the scheme: --scheme, SCHEME, .hotreload-ios, the only one, or ask
-# (the scheme named like the project is offered first).
+# Picks the scheme: --scheme, SCHEME, .hotreload-ios, the only one, or ask.
+# Only app schemes are offered (D21): a scheme whose .xcscheme file launches an
+# .app. In a CocoaPods workspace that hides every pod's scheme. The scheme named
+# like the project is offered first.
 choose_scheme() {
     SCHEME_NAME="${ARG_SCHEME:-${SCHEME:-$FILE_SCHEME}}"
     [[ -n "$SCHEME_NAME" ]] && return 0
-    local schemes=() line base
-    base="$(basename "${CONTAINER%.*}")"
-    while IFS= read -r line; do [[ -n "$line" ]] && schemes+=("$line"); done < <(
-        xcodebuild -list -json "${CONTAINER_ARGS[@]}" 2>/dev/null | /usr/bin/python3 -c '
-import json, sys
-try:
-    info = json.load(sys.stdin)
-except ValueError:
-    sys.exit()
-schemes = (info.get("workspace") or info.get("project") or {}).get("schemes", [])
-base = sys.argv[1]
-# The scheme named like the project first, then the rest; CocoaPods schemes last.
-schemes.sort(key=lambda s: (s != base, s.startswith("Pods-"), s.lower()))
-print("\n".join(schemes))
-' "$base" || true)
+    local schemes=() line hidden=0
+    while IFS= read -r line; do
+        if [[ "$line" == HIDDEN=* ]]; then
+            hidden="${line#HIDDEN=}"
+        elif [[ -n "$line" ]]; then
+            schemes+=("$line")
+        fi
+    done < <(xcodebuild -list -json "${CONTAINER_ARGS[@]}" 2>/dev/null | list_app_schemes "$CONTAINER" || true)
     (( ${#schemes[@]} > 0 )) || die "No schemes found in $(basename "$CONTAINER"). Open it in Xcode once (or share a scheme) and try again."
+    if (( hidden > 0 )); then
+        log "Showing app schemes only; $hidden other schemes (pods, tests, frameworks) hidden. Use --scheme NAME for one of those."
+    fi
     if (( ${#schemes[@]} == 1 )) || ! is_interactive; then
         SCHEME_NAME="${schemes[0]}"
         (( ${#schemes[@]} == 1 )) || log "Several schemes; using $SCHEME_NAME (use --scheme to choose)."
@@ -414,6 +413,91 @@ print("\n".join(schemes))
         SCHEME_NAME="${schemes[$PICKED]}"
         log "Tip: add SCHEME=$SCHEME_NAME to $PROJECT_DIR/.hotreload-ios to skip this question."
     fi
+}
+
+# Reads `xcodebuild -list -json` on stdin; prints the schemes to offer, one per
+# line, then HIDDEN=<n>. $1 = the .xcworkspace or .xcodeproj.
+#   app:   its .xcscheme (shared or user, in the container or any project the
+#          workspace references) launches an .app → offered.
+#   dep:   in a project under a Pods/ folder, or named Pods-* → hidden.
+#   other: anything else (framework/test scheme, or a scheme Xcode generates on
+#          the fly, which has no file) → offered only if there's no app scheme.
+# If nothing is left, every scheme is offered, so a scheme is never lost.
+list_app_schemes() {
+    /usr/bin/python3 -c '
+import glob, json, os, sys
+import xml.etree.ElementTree as ET
+
+container = sys.argv[1].rstrip("/")
+try:
+    info = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+schemes = (info.get("workspace") or info.get("project") or {}).get("schemes", [])
+
+def resolve(location, group_dir, ws_dir):
+    kind, _, path = location.partition(":")
+    if kind == "group":
+        return os.path.join(group_dir, path)
+    if kind == "container":
+        return os.path.join(ws_dir, path)
+    if kind == "absolute":
+        return path
+    return None
+
+projects = []
+if container.endswith(".xcodeproj"):
+    projects.append(container)
+else:
+    ws_dir = os.path.dirname(container)
+    def walk(node, group_dir):
+        for child in node:
+            loc = resolve(child.get("location", ""), group_dir, ws_dir)
+            if child.tag == "Group":
+                walk(child, loc or group_dir)
+            elif child.tag == "FileRef" and loc and loc.endswith(".xcodeproj"):
+                projects.append(os.path.normpath(loc))
+    try:
+        walk(ET.parse(os.path.join(container, "contents.xcworkspacedata")).getroot(), ws_dir)
+    except (OSError, ET.ParseError):
+        pass
+
+# Scheme name → (file, project). Shared schemes win over user schemes.
+files = {}
+for owner in [container] + projects:
+    for sub in ("xcshareddata/xcschemes", "xcuserdata/*.xcuserdatad/xcschemes"):
+        for f in sorted(glob.glob(os.path.join(glob.escape(owner), sub, "*.xcscheme"))):
+            files.setdefault(os.path.basename(f)[:-len(".xcscheme")], (f, owner))
+
+def launches_app(path):
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return False
+    refs = root.findall("./LaunchAction/BuildableProductRunnable/BuildableReference")
+    if not refs:
+        refs = [e.find("BuildableReference") for e in root.findall("./BuildAction/BuildActionEntries/BuildActionEntry")
+                if e.get("buildForRunning") == "YES"]
+    return any(r is not None and (r.get("BuildableName") or "").endswith(".app") for r in refs)
+
+def is_dep(name, owner):
+    if name.startswith("Pods-"):
+        return True
+    return owner is not None and "Pods" in os.path.relpath(owner, os.path.dirname(container)).split(os.sep)[:-1]
+
+apps, others = [], []
+for s in schemes:
+    f, owner = files.get(s, (None, None))
+    if f and launches_app(f):
+        apps.append(s)
+    elif not is_dep(s, owner):
+        others.append(s)
+offered = apps or others or schemes
+base = os.path.basename(container).rsplit(".", 1)[0]
+offered.sort(key=lambda s: (s != base, s.lower()))
+print("\n".join(offered))
+print("HIDDEN=%d" % (len(schemes) - len(offered)))
+' "$1"
 }
 
 # Reads the app target's build settings: built app path, bundle id, build logs
@@ -763,20 +847,72 @@ tool_links() {
     done | awk '!seen[$0]++'
 }
 
-# Other hotreload-ios sessions still running (not this uninstall).
+# Other hotreload-ios sessions still running (not this uninstall): the pid of
+# each session's main shell. Its subshells (key reader, process substitutions)
+# are left out; they end with it.
 running_sessions() {
-    ps -Ao pid=,command= | awk -v me=$$ \
-        '$1 != me && /hotreload(-ios)?(\.sh)?( |$)/ && !/ uninstall/ && !/awk /'
+    ps -Ao pid=,ppid=,command= | awk -v me=$$ '
+        $1 != me && /hotreload(-ios)?(\.sh)?( |$)/ && !/ uninstall/ && !/awk / { parent[$1] = $2 }
+        END { for (p in parent) if (!(parent[p] in parent)) print p }'
+}
+
+# A process and everything it started, children first.
+process_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null || true); do process_tree "$child"; done
+    echo "$1"
+}
+
+# Which of the given pids are still running, in SESSIONS_ALIVE; waits up to
+# $1 tenths of a second for all of them to end.
+SESSIONS_ALIVE=()
+wait_sessions() {
+    local tenths="$1" pid i; shift
+    for i in $(seq 0 3 "$tenths"); do
+        SESSIONS_ALIVE=()
+        for pid in "$@"; do
+            if kill -0 "$pid" 2>/dev/null; then SESSIONS_ALIVE+=("$pid"); fi
+        done
+        (( ${#SESSIONS_ALIVE[@]} )) || return 0
+        sleep 0.3
+    done
+    return 1
+}
+
+# Signal everything the given sessions started (not the sessions themselves).
+signal_children() {
+    local sig="$1" pid child; shift
+    for pid in "$@"; do
+        while IFS= read -r child; do
+            if [[ "$child" != "$pid" ]]; then kill "-$sig" "$child" 2>/dev/null || true; fi
+        done < <(process_tree "$pid")
+    done
+}
+
+# Stop other sessions the way q does: TERM runs their quit(), which terminates
+# the app and removes their temporary files (D20). Bash runs that trap only when
+# its foreground command ends, so a session still busy after 3 s (in a build)
+# also gets TERM for what it started; one still running after 10 s is killed.
+stop_sessions() {
+    log "Stopping hotreload-ios in the other terminal(s)…"
+    kill -TERM "$@" 2>/dev/null || true
+    wait_sessions 30 "$@" && return 0
+    signal_children TERM "${SESSIONS_ALIVE[@]}"
+    wait_sessions 70 "${SESSIONS_ALIVE[@]}" && return 0
+    local stuck=("${SESSIONS_ALIVE[@]}")
+    signal_children KILL "${stuck[@]}"
+    kill -KILL "${stuck[@]}" 2>/dev/null || true
+    err "Had to force-stop session(s) ${stuck[*]}; their app may still be open in the Simulator."
 }
 
 uninstall() {
-    local links=() items=() link
+    local links=() items=() sessions=() link pid
     while IFS= read -r link; do [[ -n "$link" ]] && links+=("$link"); done < <(tool_links)
+    while IFS= read -r pid; do [[ -n "$pid" ]] && sessions+=("$pid"); done < <(running_sessions)
 
-    if [[ -n "$(running_sessions)" ]]; then
-        die "hotreload-ios is still running in another terminal. Quit it (press q), then run uninstall again."
-    fi
-
+    for pid in ${sessions[@]+"${sessions[@]}"}; do
+        items+=("session   hotreload-ios running in another terminal (pid $pid, $(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ' || true)): stopped first")
+    done
     for link in ${links[@]+"${links[@]}"}; do items+=("command   $link"); done
     if [[ -d "$CACHE_DIR" ]]; then
         items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionNext + helper)")
@@ -817,6 +953,8 @@ uninstall() {
         read -r -p "   Remove? [y/N] " answer || true
         [[ "$answer" == [yY]* ]] || { log "Nothing removed."; return 0; }
     fi
+
+    if (( ${#sessions[@]} )); then stop_sessions "${sessions[@]}"; fi
 
     for link in ${links[@]+"${links[@]}"}; do rm -f "$link"; done
     rm -rf "$CACHE_DIR" "$OLD_CACHE_DIR"
