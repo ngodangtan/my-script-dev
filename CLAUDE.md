@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D20). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D22). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -39,6 +39,7 @@ The pieces only make sense together:
 
 - **`hotreload-ios.sh`** is the whole pipeline.
   - Find the project, pick the scheme and simulator.
+  - Take the build configuration from the scheme's Run action unless one was given, and refuse a name the app's project doesn't have (`load_build_settings`, D22). Never fall back to a hard-coded `Debug`: `xcodebuild` doesn't reject an unknown name, it builds the app with the project's default configuration.
   - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable`.
   - Make sure every source file has a compile command in a build log (`files_missing_compile_commands`).
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:

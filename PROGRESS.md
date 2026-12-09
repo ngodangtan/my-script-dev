@@ -27,7 +27,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
-| Version | **1.1.1** (`hotreload-ios --version`; D19) |
+| Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
+| Version | **1.1.2** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -343,6 +344,47 @@ Tested offline with a fake CocoaPods workspace (`MainApp.xcodeproj` with shared 
 
 Not tested: a full run against a real CocoaPods project (none on this Mac).
 
+## 2026-12-08: Build configuration comes from the scheme (1.1.2, D22)
+- **Bug.** ShopRx now has the schemes `ShopRx-SIT` / `-UAT` / `-PROD` and the configurations `Debug-SIT`, `Release-SIT`, … (no `Debug`). `hotreload-ios` failed to build it: it always passed `-configuration Debug`, and `xcodebuild` then built the app as `Release-PROD` (the project default) and the Swift packages as `Debug`, in different folders.
+  ```
+  ▸ Project: ShopRx.xcodeproj · scheme ShopRx-SIT · target ShopRx · com.example.ShopRx
+  ▸ Building ShopRx-SIT (Debug) with injection flags
+  ❌ BaseViewController.swift:2:8: Unable to resolve module dependency: 'RxSwift'
+  ❌ error: The file "RxSwift_RxSwift.bundle" couldn't be opened because there is no such file.
+  ** BUILD FAILED ** (12 failures)
+  ```
+  Reproduced on the real project (new simulator). With `-c Debug-SIT` the same run built, launched and injected, which confirmed the cause.
+- **Fix.** With no configuration given, the one the scheme's Run action uses is taken (`xcodebuild -showBuildSettings` without `-configuration`), shown in the `▸ Project:` line and passed to every build. A name the app's project doesn't have stops the command before building, with the list of valid names (read from `project.pbxproj`).
+- `--help`, `HOT_RELOAD.md` (new "Build configuration" section, options tables, troubleshooting row), `README.md` and `CLAUDE.md` updated.
+- Version 1.1.2 (fix; no command, option, variable or key changed).
+
+Tested on a copy of the project (`~/hotreload-selftest-envs`; `~/hotreload-selftest` still held the Debug/Release copy from 5 Dec, used for the regression rows) and a new simulator (iPhone 17, iOS 27.2). Copy, its DerivedData and the simulator deleted afterwards. Rows marked "banner" were stopped once the `▸ Building` line appeared.
+
+| Test | Result |
+|---|---|
+| No `-c`, `--scheme ShopRx-SIT`: full run | ✅ `scheme ShopRx-SIT (Debug-SIT)`, `com.example.ShopRx.sit`, build succeeded, `Hot reload ready`, `🔥 Injected LoginViewModel.swift in 5.5s · reloaded LoginViewController (Rx bindings reset)` |
+| `-c Debug` (not in the project) | ✅ `✗ No build configuration named 'Debug' in ShopRx.xcodeproj.` + the six names, exit 1, nothing built |
+| `-c Debug-UAT` with scheme `ShopRx-SIT` (banner) | ✅ `(Debug-UAT)`, `com.example.ShopRx.uat` |
+| `CONFIGURATION=Debug-PROD` env, scheme `ShopRx-UAT` (banner) | ✅ `(Debug-PROD)`, `com.example.ShopRx` |
+| `.hotreload-ios` with `SCHEME=ShopRx-UAT` only (banner) | ✅ `(Debug-UAT)` |
+| `.hotreload-ios` with `CONFIGURATION=Release-UAT` (banner) | ✅ `(Release-UAT)`: a given configuration is still respected |
+| Flag over file: `-c Debug-SIT` (banner) | ✅ `(Debug-SIT)` |
+| `.hotreload-ios` with `CONFIGURATION=Staging` | ✅ refused with the list |
+| No terminal, no scheme (banner) | ✅ `Several schemes; using ShopRx-PROD`, `(Debug-PROD)` |
+| Plain Debug/Release project, no `-c` (banner) | ✅ `scheme ShopRx (Debug)`, as before |
+| Plain project, `-c Release` (banner) / `-c Nope` | ✅ `(Release)` / refused, `Available: Debug, Release` |
+| Hand-made workspace around the project: no `-c`, `-c Debug-UAT` (banner) | ✅ `ShopRxWS.xcworkspace · scheme ShopRx-SIT (Debug-SIT)` / `(Debug-UAT)` |
+| Same workspace, `-c Debug` | ✅ refused, names the project (`ShopRx.xcodeproj`) and its six configurations |
+| Final script on the real project (`IOS App/Test space/…`), `--scheme ShopRx-SIT`, no `-c`, new simulator | ✅ `scheme ShopRx-SIT (Debug-SIT)`, `com.example.ShopRx.sit`, build succeeded, `Hot reload ready` |
+| `bash -n` | ✅ |
+
+The refusal rows first ran with the list of names coming from `xcodebuild -list -json -project`. In the workspace case that left a second, 1.7 GB DerivedData folder (the project's packages resolved again), so the list is now read from `project.pbxproj`. Re-tested after that change: the reader alone on the real ShopRx project (six names), the Debug/Release copy (`Debug, Release`) and a missing path (empty → `see xcodebuild -list`), and `-c Nope` end to end on the Debug/Release copy.
+
+Seen during testing, not explained:
+- On the very first run in the fresh copy (Swift packages not downloaded yet, 3.5 min) the command ended with `✗ Could not read build settings for scheme ShopRx-SIT (does it exist?)`, and once more right after. A minute later the same command worked. It didn't happen again with a fresh DerivedData once the packages were in SwiftPM's cache. The same message appeared when the disk was full. `load_build_settings` hides `xcodebuild`'s stderr, so the real reason isn't shown; not changed here.
+
+Also noticed: with no terminal and no scheme set, the first app scheme in alphabetical order is used, which is `ShopRx-PROD` here (D21 behaviour, unchanged).
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
@@ -355,7 +397,7 @@ Not tested: a full run against a real CocoaPods project (none on this Mac).
 - **InjectionNext.app must be closed.** If it runs, the app connects to it instead of running standalone (the script warns).
 
 ## Not verified directly (based on how it works)
-- `.xcworkspace` projects (CocoaPods/Tuist) and projects with several app schemes. The code paths exist, but no such project was available to test.
+- `.xcworkspace` projects made by CocoaPods/Tuist. Several app schemes (ShopRx, D22) and a hand-made workspace around one project were run; a real Pods workspace wasn't.
 - Running under a real Xcode 26 install (only Xcode 27.2 is on this Mac). Checked by review and simulation; see step 8.
 - Hot reload on an Intel Mac. Only the warning was tested.
 - The individual "needs restart" cases in `HOT_RELOAD.md` §5 (cells, `lazy var collectionView` layout, initial values) weren't run one by one.
