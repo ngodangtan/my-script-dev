@@ -22,7 +22,7 @@ hotreload-ios
 ```
 
 ```
-▸ Project: MyApp.xcodeproj · scheme MyApp · target MyApp · com.example.MyApp
+▸ Project: MyApp.xcodeproj · scheme MyApp (Debug) · target MyApp · com.example.MyApp
 ▸ Launching with hot reload…   Keys: r = restart app · q = quit
 🔥 Hot reload ready: save a .swift file to inject.
 🔥 Injected HomeViewController.swift in 0.6s · reloaded HomeViewController
@@ -40,7 +40,7 @@ same terminal.
 
 When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
 
-Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME`, `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
+Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME` (default: the one the scheme runs with), `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
 `hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem.
 Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
 With several app schemes it asks which one (pod, test and framework schemes are hidden); to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).

@@ -36,7 +36,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.1.1"
+TOOL_VERSION="1.1.2"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -62,7 +62,7 @@ Options:
   -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
   -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
       --sim UDID            simulator to run on (default: the open one, or ask)
-  -c, --configuration NAME  build configuration (default: Debug)
+  -c, --configuration NAME  build configuration (default: the one the scheme's Run action uses)
   -v, --verbose             also show InjectionNext's raw log lines
       --all                 with uninstall: also delete the tool folder
   -y, --yes                 with uninstall: don't ask for confirmation
@@ -78,7 +78,7 @@ Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
   SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
-  CONFIGURATION=Debug
+  CONFIGURATION=Debug-Staging
   VERBOSE=1
   AUTO_RESTART=0
 EOF
@@ -500,11 +500,35 @@ print("HIDDEN=%d" % (len(schemes) - len(offered)))
 ' "$1"
 }
 
+# Prints the build configurations of an .xcodeproj as "A, B, C". Read from the
+# project file: `xcodebuild -list -project` would resolve the project's Swift
+# packages a second time when the build goes through a workspace.
+list_configurations() {
+    plutil -convert json -o - "$1/project.pbxproj" 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+try:
+    objects = json.load(sys.stdin)
+    root = objects["objects"][objects["rootObject"]]
+    configs = objects["objects"][root["buildConfigurationList"]]["buildConfigurations"]
+    print(", ".join(objects["objects"][c]["name"] for c in configs))
+except (ValueError, KeyError):
+    pass
+' || true
+}
+
 # Reads the app target's build settings: built app path, bundle id, build logs
-# folder and the target's Swift file list.
+# folder, the target's Swift file list and the build configuration.
+#
+# The configuration (D22): with none given (--configuration, CONFIGURATION,
+# .hotreload-ios), xcodebuild is asked without -configuration and answers with the
+# one the scheme's Run action uses, as Xcode's Run button does. That name is then
+# passed to every build. A name the app's project doesn't have is refused here:
+# xcodebuild would silently build the app with the project's default
+# configuration (often a Release one) and the Swift packages with the given name.
 APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LIST_GLOB="" TARGET_NAME=""
 load_build_settings() {
-    local key value
+    local key value actual_config="" project_file="" config_args=() available
+    if [[ -n "$CONFIG_NAME" ]]; then config_args=(-configuration "$CONFIG_NAME"); fi
     while IFS='=' read -r key value; do
         case "$key" in
             APP_PATH)  APP_PATH="$value" ;;
@@ -512,9 +536,11 @@ load_build_settings() {
             LOGS_DIR)  LOGS_DIR="$value" ;;
             FILE_LIST) SWIFT_FILE_LIST_GLOB="$value" ;;
             TARGET)    TARGET_NAME="$value" ;;
+            CONFIG)    actual_config="$value" ;;
+            PROJECT)   project_file="$value" ;;
             ERROR)     die "$value" ;;
         esac
-    done < <(xcodebuild "${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" -configuration "$CONFIG_NAME" \
+    done < <(xcodebuild "${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" ${config_args[@]+"${config_args[@]}"} \
                  -destination "id=$SIM_ID" -showBuildSettings -json 2>/dev/null | /usr/bin/python3 -c '
 import json, sys
 try:
@@ -532,9 +558,20 @@ print("BUNDLE_ID=%s" % b["PRODUCT_BUNDLE_IDENTIFIER"])
 print("LOGS_DIR=%s/Logs/Build" % b["BUILD_DIR"].rsplit("/Build/Products", 1)[0])
 print("FILE_LIST=%s/*/%s.SwiftFileList" % (b["OBJECT_FILE_DIR_normal"], b.get("PRODUCT_MODULE_NAME") or apps[0]["target"]))
 print("TARGET=%s" % apps[0]["target"])
+print("CONFIG=%s" % b.get("CONFIGURATION", ""))
+print("PROJECT=%s" % b.get("PROJECT_FILE_PATH", ""))
 ' "$SCHEME_NAME")
     [[ -n "$APP_PATH" && -n "$BUNDLE_ID" ]] || die "Could not read build settings for scheme $SCHEME_NAME."
-    log "Project: $(basename "$CONTAINER") · scheme $SCHEME_NAME · target $TARGET_NAME · $BUNDLE_ID"
+    if [[ -n "$CONFIG_NAME" && -n "$actual_config" && "$actual_config" != "$CONFIG_NAME" ]]; then
+        available=""
+        if [[ -n "$project_file" ]]; then available="$(list_configurations "$project_file")"; fi
+        die "No build configuration named '$CONFIG_NAME' in $(basename "${project_file:-$CONTAINER}").
+  Available: ${available:-see xcodebuild -list}
+  Use --configuration NAME, or leave it out to use the one scheme $SCHEME_NAME runs with."
+    fi
+    CONFIG_NAME="${actual_config:-$CONFIG_NAME}"
+    [[ -n "$CONFIG_NAME" ]] || die "Could not read the build configuration of scheme $SCHEME_NAME. Pass one with --configuration."
+    log "Project: $(basename "$CONTAINER") · scheme $SCHEME_NAME ($CONFIG_NAME) · target $TARGET_NAME · $BUNDLE_ID"
 }
 
 # MARK: - Simulator
@@ -985,7 +1022,8 @@ prepare_project() {
     check_project_location
     choose_container
     choose_scheme
-    CONFIG_NAME="${ARG_CONFIGURATION:-${CONFIGURATION:-${FILE_CONFIGURATION:-Debug}}}"
+    # Empty = not chosen: load_build_settings takes the scheme's Run configuration.
+    CONFIG_NAME="${ARG_CONFIGURATION:-${CONFIGURATION:-${FILE_CONFIGURATION:-}}}"
     VERBOSE_ON="${ARG_VERBOSE:-${VERBOSE:-${FILE_VERBOSE:-}}}"
     [[ "$VERBOSE_ON" == 1 || "$VERBOSE_ON" == [yY]* || "$VERBOSE_ON" == true ]] && VERBOSE_ON=1 || VERBOSE_ON=""
     AUTO_RESTART_ON="${AUTO_RESTART:-${FILE_AUTO_RESTART:-1}}"

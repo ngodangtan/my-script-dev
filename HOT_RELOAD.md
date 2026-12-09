@@ -62,12 +62,12 @@ hotreload-ios
 
 The command:
 1. Finds the project. It looks for a `.xcworkspace` first (e.g. CocoaPods), then a `.xcodeproj`, in the current folder or a parent folder.
-2. Finds the app scheme, the app target and its bundle ID. If there are several schemes, it asks.
+2. Finds the app scheme, the build configuration that scheme runs with, the app target and its bundle ID. If there are several schemes, it asks.
 3. Picks the simulator that's open. If several are open, it asks.
 4. Builds the app with the injection settings, installs it and launches it with hot reload on.
 
 ```
-▸ Project: ShopRx.xcodeproj · scheme ShopRx · target ShopRx · com.example.ShopRx
+▸ Project: ShopRx.xcodeproj · scheme ShopRx (Debug) · target ShopRx · com.example.ShopRx
 ```
 
 When you see this line, it's ready:
@@ -152,7 +152,7 @@ hotreload-ios --help          # all options
 | `-p, --project PATH` | Project folder, `.xcodeproj` or `.xcworkspace` (default: current folder or a parent) |
 | `-s, --scheme NAME` | Scheme to build (default: the only scheme, or ask) |
 | `--sim UDID` | Simulator to run on (default: the open one, or ask) |
-| `-c, --configuration NAME` | Build configuration (default: `Debug`) |
+| `-c, --configuration NAME` | Build configuration (default: the one the scheme's Run action uses, see [Build configuration](#build-configuration)) |
 | `-v, --verbose` | Also show InjectionNext's raw log lines (see [What the terminal shows](#what-the-terminal-shows)) |
 
 ### Per-project defaults: `.hotreload-ios`
@@ -164,7 +164,7 @@ To skip the questions for a project, put a `.hotreload-ios` file in its folder. 
 SCHEME=MyApp
 CONTAINER=MyApp.xcworkspace
 SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
-CONFIGURATION=Debug
+CONFIGURATION=Debug-Staging
 VERBOSE=1
 AUTO_RESTART=0
 ```
@@ -199,8 +199,7 @@ If the project has more than one app scheme and none is set, the command asks:
 - Without a terminal to ask in (run from another script), it takes the first app scheme in the list
   and prints `Several schemes; using X (use --scheme to choose)`. Set the scheme explicitly there.
 - If your environments are build configurations in one scheme rather than separate schemes,
-  choose the configuration too: `--configuration Staging` or `CONFIGURATION=Staging`. Hot reload
-  needs a debug-style (unoptimized) configuration; Release builds can't be injected.
+  choose the configuration too (see [Build configuration](#build-configuration)).
 - If the folder has several `.xcodeproj` / `.xcworkspace` files, it asks for that first
   (`CONTAINER=MyApp.xcworkspace` saves the answer).
 
@@ -208,9 +207,32 @@ Example setup for a project with many schemes:
 
 ```bash
 cd ~/path/to/MyApp
-printf 'SCHEME=MyApp-Dev\nCONFIGURATION=Debug\n' > .hotreload-ios
+echo 'SCHEME=MyApp-Dev' > .hotreload-ios
 hotreload-ios
 ```
+
+### Build configuration
+
+By default the app is built with the configuration the scheme's **Run** action uses (Xcode: Edit
+Scheme › Run › Build Configuration), the same one Xcode's Run button builds. The first line shows it:
+
+```
+▸ Project: MyApp.xcodeproj · scheme MyApp-SIT (Debug-SIT) · target MyApp · com.example.MyApp.sit
+```
+
+- So a project with one scheme per environment (`MyApp-SIT` → `Debug-SIT`, `MyApp-UAT` → `Debug-UAT`)
+  needs no configuration setting; choosing the scheme is enough. The project doesn't need a
+  configuration called `Debug`.
+- To build another one: `--configuration Debug-UAT`, `CONFIGURATION=Debug-UAT`, or a
+  `CONFIGURATION=` line in `.hotreload-ios`.
+- The name must match one of the project's configurations exactly. Otherwise the command stops
+  before building and lists them:
+
+  ```
+  ✗ No build configuration named 'Debug' in MyApp.xcodeproj.
+    Available: Debug-SIT, Release-SIT, Debug-UAT, Release-UAT, Debug-PROD, Release-PROD
+  ```
+- Hot reload needs a debug-style (unoptimized) configuration. Release builds can't be injected.
 
 ### Keys while it runs
 
@@ -247,7 +269,7 @@ After a restart the app opens on its first screen, so navigate back to the scree
 | Variable | Default | Purpose |
 |---|---|---|
 | `SIM_ID` | the simulator that's open (see below) | Run on this simulator instead of picking one automatically |
-| `CONFIGURATION` | `Debug` | Build configuration (keep it `Debug`) |
+| `CONFIGURATION` | the one the scheme's Run action uses | Build configuration. It must exist in the project and be a debug-style one (see [Build configuration](#build-configuration)) |
 | `INJECTION_APP` | `/Applications/InjectionNext.app` if present, otherwise the cached download | Use a specific InjectionNext.app |
 | `INJECTION_VERSION` | `2.0.2RC6` | Release to download (other releases are checked by signature, see section 6) |
 | `AUTO_RESTART` | `1` | `0` stops the automatic rebuild + relaunch when you save a new or renamed file (see [What the terminal shows](#what-the-terminal-shows)) |
@@ -410,6 +432,7 @@ in-process check. The file check is what makes sure the code is the published, a
 | `No iPhone simulator found` | Install an iOS simulator runtime in Xcode › Settings › Components. |
 | `No .xcodeproj or .xcworkspace found…` | Run `hotreload-ios` inside the project folder (or a subfolder), or pass `--project <path>`. |
 | `Scheme X does not build an app` | The chosen scheme is a framework or test scheme. Use `--scheme <AppScheme>` or `SCHEME=` in `.hotreload-ios`. |
+| `No build configuration named 'X' in …` | `--configuration`, `CONFIGURATION` or `.hotreload-ios` names a configuration the app's project doesn't have. Use one from the list in the message, or remove the setting to build with the scheme's own. |
 | `No schemes found` | Xcode creates schemes when the project is first opened. Open it in Xcode once, or share a scheme. |
 | `InjectionNext ignores files under ~/Library, /tmp and hidden folders…` | Move the project to a normal folder such as `~/Developer` or `~/Desktop`. |
 | SwiftUI screen doesn't update | Expected; see "SwiftUI screens" in section 5. |

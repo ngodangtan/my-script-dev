@@ -375,3 +375,26 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - A name blocklist of known pods: never complete.
   - Running `xcodebuild -list` on each non-Pods project instead of the workspace: more `xcodebuild` calls, and still lists test/framework schemes.
 - **Consequences.** Schemes Xcode generates on the fly (no file) are hidden when an app scheme with a file exists, even if they build an app; `--scheme` still reaches them. A shared scheme for a non-iOS app (macOS demo) is still listed; choosing it fails later with the existing "does not support the iOS Simulator" message.
+
+## D22. Build with the scheme's Run configuration, not a fixed `Debug`
+**Date:** 2026-12-08
+- **Context.** ShopRx got one scheme per environment (`ShopRx-SIT`, `ShopRx-UAT`, `ShopRx-PROD`) and the configurations `Debug-SIT`, `Release-SIT`, … with no plain `Debug`. `hotreload-ios` always passed `-configuration Debug`. `xcodebuild` doesn't reject an unknown name:
+  - the app target falls back to the project's `defaultConfigurationName` (`Release-PROD` here) and looks for its dependencies in `Release-PROD-iphonesimulator`;
+  - the Swift packages are built as `Debug` into `Debug-iphonesimulator`.
+
+  The build failed with `Unable to resolve module dependency: 'RxSwift'` and missing `*.bundle` copies, while the tool printed `Building ShopRx-SIT (Debug)` and the PROD bundle id. Had it built, it would have been an optimised production build, which can't be injected.
+- **Decision.**
+  - With no configuration given (`--configuration`, `CONFIGURATION`, `.hotreload-ios`), `load_build_settings` asks `xcodebuild -showBuildSettings` **without** `-configuration`. It answers with the configuration of the scheme's Run action, which is what Xcode's Run button builds. The app target's `CONFIGURATION` setting is read back, shown in the `▸ Project:` line and passed explicitly to every build, so the settings that were read and the build always agree.
+  - A given configuration is checked the same way: if the app target's `CONFIGURATION` differs from the name that was asked for, the name doesn't exist in the app's project. The command stops before building and lists the project's configurations.
+  - That list is read from `project.pbxproj` (`plutil -convert json`), found through the target's `PROJECT_FILE_PATH`, so it also works when the build goes through a workspace.
+- **Rejected alternatives.**
+  - Keeping `Debug` and telling users to pass `-c`: every project with per-environment configurations fails on its first run, with an error that points at the wrong thing.
+  - Reading `buildConfiguration` from the `.xcscheme` file: needs the file lookup of D21 and doesn't cover schemes Xcode generates on the fly. `xcodebuild` already knows the answer.
+  - Leaving `-configuration` out of the build as well: equivalent today, but then the build settings and the build are two separate guesses.
+  - Guessing the first configuration whose name starts with `Debug`: with three environments that picks one arbitrarily.
+  - `xcodebuild -list -json -project` for the list of names: in a workspace it resolves the project's Swift packages a second time into another DerivedData folder (1.7 GB for ShopRx).
+  - Refusing optimised configurations: left alone. A configuration given on purpose is still built, as before.
+- **Consequences.**
+  - A project whose scheme runs with something other than `Debug` while also having a `Debug` configuration is now built with the scheme's one (what Xcode does). `-c Debug` gets the old behaviour.
+  - A misspelt configuration is an error instead of a silent build of something else.
+  - Still one `-showBuildSettings` call per run; the list is only read on the error path.

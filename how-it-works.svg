@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1344" width="1440" height="1344" role="img" aria-labelledby="title desc">
+<title id="title">How hotreload-ios works</title>
+<desc id="desc">Setup downloads and verifies InjectionNext and builds a helper dylib. Start builds the app with xcodebuild and launches it in the Simulator with both libraries inserted. On every save InjectionNext recompiles the file inside the running app, the helper rebuilds the visible screen, and log-filter.pl prints one status line. A watch loop restarts the app on r, a crash, or a new file.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+<path d="M0,0.8 L10,5 L0,9.2 z" fill="#57606a"/></marker>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #24292f; }
+.h1 { font-size: 27px; font-weight: 700; }
+.sub { font-size: 13.5px; fill: #57606a; }
+.bh { font-size: 16px; font-weight: 700; }
+.bs { font-size: 12.5px; fill: #57606a; }
+.t { font-size: 13.5px; font-weight: 700; }
+.p { font-size: 12px; }
+.m, .fn, .lblm, .term, .bsm { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.m { font-size: 11px; }
+.fn { font-size: 10px; fill: #8c959f; }
+.lbl { font-size: 11.5px; fill: #57606a; }
+.lblm { font-size: 10.5px; fill: #57606a; }
+.num { font-size: 12px; font-weight: 700; fill: #ffffff; }
+.term { font-size: 11px; fill: #c9d1d9; }
+.arrow { fill: none; stroke: #57606a; stroke-width: 1.6; }
+</style>
+</defs>
+<rect width="1440" height="1344" fill="#ffffff"/>
+<text x="60" y="52" class="h1">How hotreload-ios works</text>
+<text x="60" y="76" class="sub">Hot reload for any iOS app in the Simulator, using InjectionNext in standalone mode.</text>
+<text x="60" y="95" class="sub">Your Xcode project is never modified: everything is passed on the command line or through the environment.</text>
+<rect x="60" y="114" width="1320" height="174" rx="14" fill="#fafbfc" stroke="#d0d7de"/>
+<circle cx="88" cy="138" r="12" fill="#24292f"/>
+<text x="88" y="142" class="num" text-anchor="middle">1</text>
+<text x="108" y="143" class="bh">Setup</text>
+<text x="165.0" y="143" class="bs">hotreload-ios setup · done once, checked again at every start</text>
+<rect x="80" y="162" width="290" height="108" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="94" y="189" class="t" fill="#5f3dc4">Download InjectionNext</text>
+<text x="94" y="210" class="p">Pinned release 2.0.2RC6, from GitHub.</text>
+<text x="94" y="227" class="p">The zip must match its known SHA-256.</text>
+<text x="358" y="260" class="fn" text-anchor="end">ensure_injection</text>
+<rect x="410" y="162" width="290" height="108" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="424" y="189" class="t" fill="#5f3dc4">Verify what gets loaded</text>
+<text x="424" y="210" class="p">Pinned release: binary SHA-256 must match.</text>
+<text x="424" y="227" class="p">Any other copy: valid code signature,</text>
+<text x="424" y="244" class="p">the author's Team ID, no network APIs.</text>
+<text x="688" y="260" class="fn" text-anchor="end">verify_injection</text>
+<rect x="740" y="162" width="290" height="108" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="754" y="189" class="t" fill="#5f3dc4">Build the helper</text>
+<text x="754" y="210" class="p">clang compiles AutoReload.m and</text>
+<text x="754" y="227" class="p">NetworkGuard.c into one simulator dylib.</text>
+<text x="1018" y="260" class="fn" text-anchor="end">ensure_helper</text>
+<rect x="1070" y="162" width="290" height="108" rx="10" fill="#f1f3f5" stroke="#868e96" stroke-width="1.5"/>
+<text x="1084" y="189" class="t" fill="#495057">Cache, outside your project</text>
+<text x="1084" y="210" class="m">~/Library/Caches/InjectionNext-cli/</text>
+<text x="1084" y="226" class="m">  2.0.2RC6/…/iOSInjection.bundle</text>
+<text x="1084" y="242" class="m">  AutoReload.dylib</text>
+<path d="M372,216 L408,216" class="arrow" marker-end="url(#ah)"/>
+<path d="M702,216 L738,216" class="arrow" marker-end="url(#ah)"/>
+<path d="M1032,216 L1068,216" class="arrow" marker-end="url(#ah)"/>
+<rect x="60" y="308" width="1320" height="206" rx="14" fill="#fafbfc" stroke="#d0d7de"/>
+<circle cx="88" cy="332" r="12" fill="#24292f"/>
+<text x="88" y="336" class="num" text-anchor="middle">2</text>
+<text x="108" y="337" class="bh">Start</text>
+<text x="165.0" y="337" class="bs">hotreload-ios, typed in your project folder</text>
+<rect x="80" y="356" width="210" height="140" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="94" y="383" class="t" fill="#5f3dc4">Find the project</text>
+<text x="94" y="404" class="p">.xcworkspace or .xcodeproj here</text>
+<text x="94" y="421" class="p">or in a parent folder; the app</text>
+<text x="94" y="438" class="p">scheme, target and bundle id.</text>
+<text x="94" y="455" class="p">Optional .hotreload-ios file.</text>
+<text x="278" y="486" class="fn" text-anchor="end">prepare_project</text>
+<rect x="315" y="356" width="200" height="140" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="329" y="383" class="t" fill="#5f3dc4">Pick a simulator</text>
+<text x="329" y="404" class="p">The one that is open, or</text>
+<text x="329" y="421" class="p">boot the iPhone simulator</text>
+<text x="329" y="438" class="p">you used most recently.</text>
+<text x="503" y="486" class="fn" text-anchor="end">ensure_simulator</text>
+<rect x="540" y="356" width="330" height="140" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="554" y="383" class="t" fill="#5f3dc4">Build with xcodebuild</text>
+<text x="554" y="404" class="p">Two settings are added on the command line:</text>
+<text x="554" y="421" class="m">EMIT_FRONTEND_COMMAND_LINES=YES</text>
+<text x="554" y="438" class="m">OTHER_LDFLAGS += -Xlinker -interposable</text>
+<text x="554" y="455" class="p">The build log now holds a compile command</text>
+<text x="554" y="472" class="p">for every .swift file of the app target.</text>
+<text x="858" y="486" class="fn" text-anchor="end">build_app</text>
+<rect x="895" y="356" width="150" height="140" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="909" y="383" class="t" fill="#5f3dc4">Install</text>
+<text x="909" y="404" class="p">simctl install on</text>
+<text x="909" y="421" class="p">that simulator.</text>
+<text x="1033" y="486" class="fn" text-anchor="end">install_app</text>
+<rect x="1070" y="356" width="290" height="140" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="1084" y="383" class="t" fill="#5f3dc4">Launch with simctl</text>
+<text x="1084" y="404" class="p">simctl launch --console-pty, plus:</text>
+<text x="1084" y="420" class="m">DYLD_INSERT_LIBRARIES =</text>
+<text x="1084" y="436" class="m">  iOSInjection + AutoReload.dylib</text>
+<text x="1084" y="452" class="m">INJECTION_DIRECTORIES =</text>
+<text x="1084" y="468" class="m">  project, DerivedData, prime folder</text>
+<text x="1348" y="486" class="fn" text-anchor="end">start_app</text>
+<path d="M292,426 L313,426" class="arrow" marker-end="url(#ah)"/>
+<path d="M517,426 L538,426" class="arrow" marker-end="url(#ah)"/>
+<path d="M872,426 L893,426" class="arrow" marker-end="url(#ah)"/>
+<path d="M1047,426 L1068,426" class="arrow" marker-end="url(#ah)"/>
+<path d="M1215,270 L1215,354" class="arrow" marker-end="url(#ah)"/>
+<text x="1203" y="302" class="lbl" text-anchor="end">both libraries are loaded from the cache</text>
+<rect x="60" y="534" width="1320" height="558" rx="14" fill="#fafbfc" stroke="#d0d7de"/>
+<circle cx="88" cy="558" r="12" fill="#24292f"/>
+<text x="88" y="562" class="num" text-anchor="middle">3</text>
+<text x="108" y="563" class="bh">Every save</text>
+<text x="208.0" y="563" class="bs">the running app is patched in place; no rebuild, no relaunch</text>
+<path d="M1215,496 L1215,584" class="arrow" marker-end="url(#ah)"/>
+<text x="1203" y="528" class="lbl" text-anchor="end">starts the app with both libraries inserted</text>
+<rect x="520" y="586" width="840" height="488" rx="14" fill="#ffffff" stroke="#1c7ed6" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="540" y="612" class="t" fill="#1864ab">Your app's process in the Simulator</text>
+<text x="540" y="629" class="bs">Simulator apps are Mac processes, so code inside the app can read your project folder and the build logs.</text>
+<rect x="550" y="644" width="780" height="160" rx="10" fill="#fff4e6" stroke="#f76707" stroke-width="1.5"/>
+<text x="564" y="669" class="t" fill="#d9480f">iOSInjection bundle · InjectionNext running standalone (InjectionLite)</text>
+<text x="564" y="686" class="bs">Finds no InjectionNext.app to connect to, so it watches files and recompiles by itself.</text>
+<rect x="568" y="700" width="236" height="92" rx="8" fill="#ffffff" stroke="#f76707" stroke-width="1.5"/>
+<circle cx="591" cy="722" r="10" fill="#f76707"/>
+<text x="591" y="726" class="num" text-anchor="middle">2</text>
+<text x="608" y="727" class="t" fill="#d9480f">Watch</text>
+<text x="582" y="748" class="p">The file watcher sees the save in</text>
+<text x="582" y="764" class="p">the project folder (one of the</text>
+<text x="582" y="780" class="p">INJECTION_DIRECTORIES).</text>
+<rect x="822" y="700" width="236" height="92" rx="8" fill="#ffffff" stroke="#f76707" stroke-width="1.5"/>
+<circle cx="845" cy="722" r="10" fill="#f76707"/>
+<text x="845" y="726" class="num" text-anchor="middle">3</text>
+<text x="862" y="727" class="t" fill="#d9480f">Recompile</text>
+<text x="836" y="748" class="p">Takes that file's compile command</text>
+<text x="836" y="764" class="p">from the Xcode build log and</text>
+<text x="836" y="780" class="p">compiles it into a new dylib.</text>
+<rect x="1076" y="700" width="236" height="92" rx="8" fill="#ffffff" stroke="#f76707" stroke-width="1.5"/>
+<circle cx="1099" cy="722" r="10" fill="#f76707"/>
+<text x="1099" y="726" class="num" text-anchor="middle">4</text>
+<text x="1116" y="727" class="t" fill="#d9480f">Load</text>
+<text x="1090" y="748" class="p">Loads the dylib into the app and</text>
+<text x="1090" y="764" class="p">swaps the new implementations</text>
+<text x="1090" y="780" class="p">in for the old ones.</text>
+<path d="M806,746 L820,746" class="arrow" marker-end="url(#ah)"/>
+<path d="M1060,746 L1074,746" class="arrow" marker-end="url(#ah)"/>
+<rect x="550" y="870" width="260" height="188" rx="10" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="1.5"/>
+<text x="564" y="897" class="t" fill="#1864ab">Your app code</text>
+<text x="564" y="918" class="p">The same source as always, built</text>
+<text x="564" y="935" class="p">with -interposable so that its</text>
+<text x="564" y="952" class="p">functions can be replaced while</text>
+<text x="564" y="969" class="p">it runs.</text>
+<text x="564" y="986" class="p"></text>
+<text x="564" y="1003" class="p">The process keeps running and</text>
+<text x="564" y="1020" class="p">shows the new code right away.</text>
+<rect x="980" y="870" width="350" height="188" rx="10" fill="#e6fcf5" stroke="#0ca678" stroke-width="1.5"/>
+<text x="994" y="897" class="t" fill="#087f5b">AutoReload.dylib · the helper</text>
+<circle cx="1004" cy="921" r="9" fill="#0ca678"/>
+<text x="1004" y="925" class="num" text-anchor="middle">5</text>
+<text x="1020" y="925" class="t" fill="#087f5b">AutoReload.m</text>
+<text x="994" y="944" class="p">After each injection: resets the RxSwift disposeBag,</text>
+<text x="994" y="960" class="p">removes the visible UIKit screen's subviews, then</text>
+<text x="994" y="976" class="p">re-runs viewDidLoad, viewWillAppear, viewDidAppear.</text>
+<text x="994" y="992" class="p">SwiftUI screens are left alone.</text>
+<text x="994" y="1016" class="t" fill="#087f5b">NetworkGuard.c</text>
+<text x="994" y="1033" class="p">InjectionNext's code may only reach this Mac</text>
+<text x="994" y="1049" class="p">(loopback, Unix sockets). App code is untouched.</text>
+<path d="M680,806 L680,868" class="arrow" marker-end="url(#ah)"/>
+<text x="692" y="842" class="lbl">new code replaces the old</text>
+<path d="M1155,806 L1155,868" class="arrow" marker-end="url(#ah)"/>
+<text x="1143" y="842" class="lblm" text-anchor="end">INJECTION_BUNDLE_NOTIFICATION</text>
+<path d="M978,970 L812,970" class="arrow" marker-end="url(#ah)"/>
+<text x="895" y="948" class="lbl" text-anchor="middle">rebuilds the</text>
+<text x="895" y="962" class="lbl" text-anchor="middle">visible screen</text>
+<rect x="80" y="616" width="360" height="88" rx="10" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="1.5"/>
+<circle cx="103" cy="638" r="10" fill="#1c7ed6"/>
+<text x="103" y="642" class="num" text-anchor="middle">1</text>
+<text x="120" y="643" class="t" fill="#1864ab">You save a .swift file</text>
+<text x="94" y="664" class="p">Edit in any editor and save. Nothing was added to</text>
+<text x="94" y="681" class="p">the project: no package, no build phase.</text>
+<path d="M442,660 L548,660" class="arrow" marker-end="url(#ah)"/>
+<rect x="80" y="742" width="360" height="146" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<circle cx="103" cy="764" r="10" fill="#7950f2"/>
+<text x="103" y="768" class="num" text-anchor="middle">6</text>
+<text x="120" y="769" class="t" fill="#5f3dc4">log-filter.pl</text>
+<text x="94" y="790" class="p">Reads the app's console. Your own print / NSLog</text>
+<text x="94" y="807" class="p">lines pass through unchanged; InjectionNext's many</text>
+<text x="94" y="824" class="p">lines are folded into one status line per save.</text>
+<text x="94" y="841" class="p">At launch it writes one throwaway file, because</text>
+<text x="94" y="858" class="p">InjectionLite ignores the first change it sees.</text>
+<path d="M518,826 L442,826" class="arrow" marker-end="url(#ah)"/>
+<text x="480" y="818" class="lbl" text-anchor="middle">app console</text>
+<path d="M260,890 L260,914" class="arrow" marker-end="url(#ah)"/>
+<rect x="80" y="916" width="360" height="112" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+<circle cx="98" cy="932" r="4.5" fill="#ff5f56"/>
+<circle cx="113" cy="932" r="4.5" fill="#ffbd2e"/>
+<circle cx="128" cy="932" r="4.5" fill="#27c93f"/>
+<text x="260" y="936" class="term" text-anchor="middle" fill="#8b949e">your terminal</text>
+<text x="94" y="962" class="term" fill="#3fb950">🔥 Hot reload ready: save a .swift file to inject.</text>
+<text x="94" y="982" class="term" fill="#3fb950">🔥 Injected Cart.swift in 0.6s · reloaded CartVC</text>
+<text x="94" y="1002" class="term" fill="#ff7b72">❌ Cart.swift: compile error, not injected.</text>
+<text x="94" y="1018" class="term" fill="#ff7b72" xml:space="preserve">   Fix it and save again.</text>
+<rect x="60" y="1112" width="1320" height="176" rx="14" fill="#fafbfc" stroke="#d0d7de"/>
+<circle cx="88" cy="1136" r="12" fill="#24292f"/>
+<text x="88" y="1140" class="num" text-anchor="middle">4</text>
+<text x="108" y="1141" class="bh">Meanwhile, in the terminal</text>
+<text x="345.6" y="1141" class="bs">the watch_app loop in hotreload-ios.sh, until you quit</text>
+<rect x="80" y="1160" width="305" height="98" rx="10" fill="#f1f3f5" stroke="#868e96" stroke-width="1.5"/>
+<text x="94" y="1187" class="t" fill="#495057">You press q, or Ctrl-C</text>
+<text x="94" y="1208" class="p">Stop the app, remove the session's</text>
+<text x="94" y="1225" class="p">temporary files and exit.</text>
+<rect x="405" y="1160" width="305" height="98" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="419" y="1187" class="t" fill="#5f3dc4">You press r</text>
+<text x="419" y="1208" class="p">Stop the app, rebuild what changed,</text>
+<text x="419" y="1225" class="p">reinstall and relaunch.</text>
+<rect x="730" y="1160" width="305" height="98" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="744" y="1187" class="t" fill="#5f3dc4">The app stops on its own (a crash)</text>
+<text x="744" y="1208" class="p">Rebuilt and relaunched automatically,</text>
+<text x="744" y="1224" class="p">unless it died within 10 s of launching</text>
+<text x="744" y="1240" class="p">(crash-loop guard, CRASH_WINDOW).</text>
+<rect x="1055" y="1160" width="305" height="98" rx="10" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="1069" y="1187" class="t" fill="#5f3dc4">You save a new or renamed file</text>
+<text x="1069" y="1208" class="p">It isn't in the last build, so it can't be</text>
+<text x="1069" y="1224" class="p">injected. log-filter.pl reports it; the app is</text>
+<text x="1069" y="1240" class="p">rebuilt and relaunched (off: AUTO_RESTART=0).</text>
+<path d="M557,1259 L557,1272" class="arrow" stroke-dasharray="6 5"/>
+<path d="M882,1259 L882,1272" class="arrow" stroke-dasharray="6 5"/>
+<path d="M1207,1259 L1207,1272" class="arrow" stroke-dasharray="6 5"/>
+<path d="M557,1272 L1410,1272 L1410,426 L1382,426" class="arrow" stroke-dasharray="6 5" marker-end="url(#ah)"/>
+<text x="1427" y="849" class="lbl" text-anchor="middle" transform="rotate(-90 1427 849)">rebuild + relaunch  =  Build → Install → Launch again</text>
+<rect x="60" y="1306" width="16" height="16" rx="4" fill="#f3f0ff" stroke="#7950f2" stroke-width="1.5"/>
+<text x="84" y="1319" class="p">hotreload-ios.sh, log-filter.pl</text>
+<rect x="310.20000000000005" y="1306" width="16" height="16" rx="4" fill="#fff4e6" stroke="#f76707" stroke-width="1.5"/>
+<text x="334.20000000000005" y="1319" class="p">InjectionNext (downloaded, never vendored)</text>
+<rect x="628.6000000000001" y="1306" width="16" height="16" rx="4" fill="#e6fcf5" stroke="#0ca678" stroke-width="1.5"/>
+<text x="652.6000000000001" y="1319" class="p">Helper dylib (built by the script)</text>
+<rect x="897.4000000000001" y="1306" width="16" height="16" rx="4" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="1.5"/>
+<text x="921.4000000000001" y="1319" class="p">You and your app</text>
+<rect x="1054.6000000000001" y="1306" width="16" height="16" rx="4" fill="#f1f3f5" stroke="#868e96" stroke-width="1.5"/>
+<text x="1078.6000000000001" y="1319" class="p">Files on disk / exit</text>
+</svg>
