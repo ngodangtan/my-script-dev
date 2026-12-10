@@ -247,18 +247,49 @@ Scheme › Run › Build Configuration), the same one Xcode's Run button builds.
 
 You don't need to press Enter.
 
-**Automatic restart.** If the app stops on its own, for example because injected code crashed after you added a stored property, the script notices, rebuilds and relaunches it:
+**Automatic restart.** If the app stops on its own, for example because injected code crashed after you added a stored property, the script says why (see below), then rebuilds and relaunches it:
 
 ```
-✗ The app stopped unexpectedly. Restarting…
+✗ The app stopped 42s after launching.
+   Why:          The app crashed (SIGSEGV).
+   …
+✗ Restarting…
 ```
 
 **Crash-loop guard.** If the app stops within 10 seconds of launching, it's probably crashing on start-up, so the script **doesn't** restart it again:
 
 ```
 ✗ The app stopped within 10s of launching, so it isn't restarted automatically (to avoid a crash loop).
-✗ Fix the code, save, then press r.
+✗ Fix the cause above, save, then press r.
 ```
+
+**Why the app stopped.** Whenever the app stops without you pressing `r` or `q`, the script prints why and saves a report with the details:
+
+```
+✗ The app stopped 2s after launching.
+   Waiting for the crash report (the Simulator takes about 10 s to write it)…
+   Why:          The app crashed (SIGTRAP).
+                 A Swift runtime error (fatalError, force-unwrapping nil, index out of range, …) or a trap.
+   Message:      MyApp/AppDelegate.swift:19: Fatal error: missing configuration
+   Crashed in:   MyApp.debug.dylib · AppDelegate.application(_:didFinishLaunchingWithOptions:) + 1396 (AppDelegate.swift:19)
+   Crash report: ~/Library/Logs/DiagnosticReports/MyApp-2026-12-10-202911.ips
+   Details:      ~/Library/Caches/InjectionNext-cli/reports/2026-12-10-202912-com.example.MyApp.txt
+```
+
+The `Why:` line is one of these:
+
+| `Why:` | Meaning |
+|---|---|
+| `The app crashed (SIGSEGV / SIGTRAP / SIGABRT …)` | A real crash. `Crashed in:` is the innermost frame in your code (or in hot reload's: then the message says so). The script waits up to 20 s for the crash report only when it won't restart the app anyway. |
+| `The app quit by itself (exit code N)` | Something called `exit()`. No crash report. Some apps, or security SDKs in them, do this when they find injected libraries (`DYLD_INSERT_LIBRARIES`) or XCTest loaded. Hot reload needs both. |
+| `The app was killed (SIGKILL)` | By the system or another process. No crash report. |
+| `The app was stopped by a signal from another process (SIGTERM …)` | Not a crash. Killing `simctl`, for example, passes SIGTERM on to the app. |
+| `The app was terminated from outside` | `simctl terminate`, Xcode, or swiped away in the app switcher. |
+| `The system killed the app because it was unresponsive…` / `…for using too much memory` | Watchdog / memory limit. |
+| `simctl couldn't launch the app (exit status N)` | The app never started. `simctl said:` shows simctl's error. Right after an install, a big app may still be registering in the Simulator: press **`r`** to try again. |
+| `The app is still running (pid N)` | Only `simctl`, which streams the app's output, ended. Press **`r`**. |
+
+The report (`Details:`) adds the tool, Xcode, macOS and simulator versions, the Simulator log lines on how the app ended, the crash report's crashed thread, the last 200 lines of the app's console **unfiltered** (including InjectionNext's lines that are normally hidden) and the app's errors and faults from the Simulator log. The newest 20 reports are kept. Attach the report when you ask for help.
 
 **Build errors.** If a restart's build fails, the errors are shown and the script keeps running. Fix the code, save, and press `r` again.
 
@@ -368,7 +399,7 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
 | **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>If a source file's compile command isn't in any build log, the script touches that file and builds again. |
 | **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionNext's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. The bundle links XCTest (InjectionNext can re-run tests after an injection); InjectionNext's own `copy_bundle.sh` copies XCTest into the app, so instead the script points dyld at the XCTest in the selected Xcode (`DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`). |
-| **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
+| **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. When it stops, the script works out why from `simctl`'s exit status, `launchctl` in the simulator, SpringBoard's `Process exited` line in the Simulator log, the crash report and the app's unfiltered console (kept in `~/Library/Caches/InjectionNext-cli/prime/<pid>.console.log` while it runs), and saves a report under `~/Library/Caches/InjectionNext-cli/reports/`. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
 | **Standalone mode** | The bundle first tries to connect to InjectionNext.app on `127.0.0.1:8887`. When nothing answers, it runs standalone (InjectionNext's InjectionLite code): the file watcher and recompiling run inside the simulator, so InjectionNext.app never needs to run. It watches only the project folder and DerivedData (`INJECTION_DIRECTORIES`). |
 | `AutoReload.m` | A small Objective-C helper, compiled into `~/Library/Caches/InjectionNext-cli/AutoReload.dylib`. It listens for `INJECTION_BUNDLE_NOTIFICATION`. It then replaces the top view controller's `disposeBag` with a new RxSwift `DisposeBag` (only if the app uses RxSwift), which it creates through RxSwift's exported Swift symbols at runtime, and rebuilds that screen. SwiftUI hosting screens are skipped. Thanks to it, the app needs no `@objc func injected()` methods. |
 
@@ -425,7 +456,8 @@ in-process check. The file check is what makes sure the code is the published, a
 | `ℹ️ … add a build setting … EMIT_FRONTEND_COMMAND_LINES` / `-Xlinker -interposable` (only with `--verbose`) | **Ignore it.** Both are passed on the command line, not stored in the project file. |
 | `Class _TtC6ShopRx… is implemented in both …` (only with `--verbose`) | **Ignore it.** It is expected; InjectionNext prints "Ignore messages about duplicate classes" right after. |
 | App crashes after an injection | You probably changed a stored property or added a method to a class. The script restarts the app automatically. |
-| `The app stopped within 10s of launching…` | The app crashes on start-up. Look at the crash output above it, fix the code, save, and press **`r`**. |
+| `The app stopped within 10s of launching…` | Read the `Why:` lines above it (see "Why the app stopped" in section 3). For a crash, fix the code, save, and press **`r`**. For `simctl couldn't launch the app`, just press **`r`**. The `Details:` file has the full console, crash stack and Simulator log. |
+| `Could not read build settings for scheme X` | The lines under `xcodebuild said:` are `xcodebuild`'s own error. A first run may also hit this while Swift packages are still downloading; run again. |
 | `Build failed. Fix the code, save, then press r.` | Fix the compile errors shown above it, save, and press **`r`**. |
 | Screen behaves strangely after many reloads | Some state lives outside the screen (services, coordinators, singletons) and isn't reset by a reload. Press **`r`** for a clean start. |
 | App launches on a simulator you aren't watching | Several simulators are open and the script couldn't ask (e.g. it wasn't run from a terminal). Pick one when asked, or set `SIM_ID` (see section 3). |
@@ -464,7 +496,7 @@ It lists what it will remove and asks `Remove? [y/N]` first. Add `--yes` (`-y`) 
 | What | `uninstall` | `uninstall --all` |
 |---|---|---|
 | `hotreload-ios` command (`~/.local/bin/hotreload-ios`, plus an old `hotreload` link that points to this tool) | removed | removed |
-| Downloaded InjectionNext + compiled helper (`~/Library/Caches/InjectionNext-cli`, about 40 MB) | removed | removed |
+| Downloaded InjectionNext + compiled helper + "why the app stopped" reports (`~/Library/Caches/InjectionNext-cli`, about 40 MB) | removed | removed |
 | InjectionIII download from older versions of this tool (`~/Library/Caches/InjectionIII-cli`), if still there | removed | removed |
 | Tool folder `~/Developer/hotreload-ios` | kept, so you can run `install.sh` again later | deleted |
 

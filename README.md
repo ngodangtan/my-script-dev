@@ -38,7 +38,7 @@ same terminal.
 | `r` | Restart: rebuild only the changed files, reinstall, relaunch. Use it for changes that can't be hot reloaded, such as new stored properties, initial values or cell `init`. |
 | `q` / Ctrl-C | Stop the app and the command |
 
-When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`.
+When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`. Whenever the app stops on its own, the command says why (crash signal and the line it crashed on, `exit()`, killed, or a launch that failed) and saves a full report under `~/Library/Caches/InjectionNext-cli/reports/`.
 
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME` (default: the one the scheme runs with), `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
 `hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem.
