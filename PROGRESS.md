@@ -22,13 +22,14 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | `r` restart, `q` quit | ✅ Tested with `expect` |
 | Automatic restart after a crash | ✅ Tested (forced crash with `SIGSEGV`) |
 | Crash-loop guard (10 s) | ✅ Tested |
+| Why the app stopped + report (D23) | ✅ Tested (crash, exit(), SIGKILL, SIGTERM, simctl killed, launch failure) |
 | Build error during restart → script keeps running | ✅ Tested |
 | Restart rebuild time (1 file changed) | ~7 s |
 | Works with any project (`hotreload-ios` command) | ✅ Tested with ShopRx (run from a subfolder) and a new UIKit + SwiftUI app without RxSwift (run with `--project`) |
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
-| Version | **1.1.2** (`hotreload-ios --version`; D19) |
+| Version | **1.2.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -384,6 +385,32 @@ Seen during testing, not explained:
 - On the very first run in the fresh copy (Swift packages not downloaded yet, 3.5 min) the command ended with `✗ Could not read build settings for scheme ShopRx-SIT (does it exist?)`, and once more right after. A minute later the same command worked. It didn't happen again with a fresh DerivedData once the packages were in SwiftPM's cache. The same message appeared when the disk was full. `load_build_settings` hides `xcodebuild`'s stderr, so the real reason isn't shown; not changed here.
 
 Also noticed: with no terminal and no scheme set, the first app scheme in alphabetical order is used, which is `ShopRx-PROD` here (D21 behaviour, unchanged).
+
+## 2026-12-10: Say why the app stopped (1.2.0, D23)
+- **Problem.** On a big project the app sometimes stopped right after launch with only `✗ The app stopped within 10s of launching…`. The script couldn't tell a crash from an `exit()`, a kill or a failed launch, and kept nothing to look at.
+- **Change.** Whenever the app stops on its own, a `Why:` block is printed (reason, hint, fatal message, crashed frame, crash report path) and a full report is saved to `~/Library/Caches/InjectionNext-cli/reports/` (versions, Simulator log lines, crashed thread, last 200 unfiltered console lines, app errors/faults; newest 20 kept). A failed `xcodebuild -showBuildSettings` now shows `xcodebuild`'s error. A run without a terminal that exits after a start-up stop now removes its temporary files.
+- `HOT_RELOAD.md` (new "Why the app stopped" part in section 3, how-it-works row, troubleshooting rows, uninstall row), `README.md`, `CLAUDE.md` updated.
+- Version 1.2.0 (new feature; no command, option, variable or key changed).
+
+Tested on `~/hotreload-selftest` (ShopRx Debug/Release copy, already there from 5 Dec) and a new simulator `hr-selftest-diag` (iPhone 17 Pro, iOS 27.2). The test cases were made with a temporary switch in the copy's `AppDelegate` (`HR_TEST_EXIT` → `exit(n)`, `HR_TEST_FATAL` → `fatalError`, passed with `SIMCTL_CHILD_…`), removed afterwards; `expect` for keys, `pkill` filtered by the simulator's UDID.
+
+| Test | Result |
+|---|---|
+| `fatalError` at launch | ✅ `crashed (SIGTRAP)`, Swift runtime error hint, `Message: …AppDelegate.swift:19: Fatal error…`, `Crashed in: … didFinishLaunchingWithOptions … (AppDelegate.swift:19)`, crash report found after the wait |
+| `exit(3)` / `exit(0)` at launch | ✅ `quit by itself (exit code 3)` / `(exit code 0)`, exit()/injection-detection hint, no wait |
+| `pkill -KILL` the app within 10 s | ✅ `killed (SIGKILL)`, no wait |
+| `pkill -SEGV` after 15 s | ✅ `crashed (SIGSEGV)` + crash report, then `Restarting…`, rebuilt, `Hot reload ready` |
+| `pkill -TERM` simctl | ✅ `stopped by a signal from another process (SIGTERM)`, no wait (first version called it a crash and waited: fixed) |
+| `pkill -KILL` simctl | ✅ `still running (pid …)`, status 137 (first version said "couldn't launch": the pid line is buffered by simctl and lost; pid now from `launchctl`/the Simulator log) |
+| `simctl launch` failing (wrapper `xcrun` printing the real FBSOpenApplication error, status 4) | ✅ `couldn't launch the app (exit status 4)`, `simctl said:` with the 4 lines, `r` hint |
+| `r` after an early stop | ✅ rebuilt and relaunched |
+| No terminal, start-up crash / `exit(0)` | ✅ same summary, exit 1, `prime/<pid>*` removed |
+| Report file | ✅ all sections filled; app errors/faults query checked separately (`processID`/`process` returns the app's lines) |
+| Pruning | ✅ 20 reports left after ~22 runs |
+| `xcodebuild_errors` alone (sample stderr / no file) | ✅ indented `xcodebuild said:` block / nothing |
+| `bash -n` | ✅ |
+
+Not tested: the watchdog and memory (jetsam) wordings (matched on `watchdog`/`8badf00d`/`jetsam`, not seen live); a crash inside `iOSInjection`; the real big project the problem was seen on (not on this Mac); older simulator runtimes' log wording.
 
 ## Known limitations
 

@@ -398,3 +398,28 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - A project whose scheme runs with something other than `Debug` while also having a `Debug` configuration is now built with the scheme's one (what Xcode does). `-c Debug` gets the old behaviour.
   - A misspelt configuration is an error instead of a silent build of something else.
   - Still one `-showBuildSettings` call per run; the list is only read on the error path.
+
+## D23. Say why the app stopped, and save a report
+**Date:** 2026-12-10
+- **Context.** On a big project the app sometimes stopped right after launch, and all the tool printed was `✗ The app stopped within 10s of launching…`. `watch_app` only sees the `simctl launch --console-pty` process end. A crash, an `exit()`, a kill by the system and a launch `simctl` couldn't do all looked the same. Nothing from those runs was left to look at afterwards. Measured on a new simulator (iOS 27.2):
+  - `simctl` exits with status 0 whenever the app ends, crash or not. It's non-zero only when it couldn't launch the app (`FBSOpenApplicationServiceErrorDomain`, status 4), or when `simctl` itself is killed (137).
+  - SpringBoard logs `Process exited: <RBSProcessExitContext| …>` at once: `voluntary` for `exit()`, `domain:signal(2) code:SIGSEGV(11)` for a signal, `domain:frontboard(10) code:force-quit` for `simctl terminate`. runningboardd logs launchd's wait status (`termination reported by launchd (0, 0, 768)` = exit code 3).
+  - The crash report (`.ips`) appears in `~/Library/Logs/DiagnosticReports` about 10–17 s after the crash. None is written for `exit()` or SIGKILL.
+  - `simctl` prints `<bundle id>: <pid>` through a buffer, so a killed `simctl` never prints it.
+  - Killing `simctl` with SIGTERM passes the signal on to the app; with SIGKILL the app keeps running.
+- **Decision.**
+  - `start_app` keeps an unfiltered copy of the console (`tee` into `prime/<pid>.console.log`, next to `NEW_FILES`, outside the watched folder).
+  - On any stop the script didn't ask for, `diagnose_stop` prints a short `Why:` block and saves `~/Library/Caches/InjectionNext-cli/reports/<time>-<bundle id>.txt` (newest 20 kept). It checks, in order: is the app still running (`launchctl list` in the simulator); the Simulator log (one `log show` from launch time, SpringBoard/runningboardd lines for the app plus the app process's errors and faults); the pid from the `Process exited` line, else from the console; `simctl`'s status with no pid = launch failure. SIGSEGV/BUS/ILL/FPE/TRAP/ABRT/SYS count as crashes; other signals are "stopped from outside".
+  - For a crash, or when the log says nothing, the crash report of that pid is read (Python, from the `.ips` JSON): exception, Application Specific Information, the innermost frame in the app's or hot reload's code, the crashed thread. The script waits up to 20 s for it only on a start-up stop, where it isn't restarting the app anyway. A crash whose innermost non-system frame is in `iOSInjection` or `AutoReload.dylib` is reported as hot reload's.
+  - A fatal line in the console (`Fatal error`, `dyld[…]`, uncaught exception) is shown as `Message:`.
+  - Also: when `xcodebuild -showBuildSettings` fails, its stderr (last 12 lines) is shown instead of being discarded (seen in D22's notes).
+- **Rejected alternatives.**
+  - Retrying `simctl launch` automatically after a launch failure: probably right for the "still registering after install" case, but not proven to be the user's cause yet. The report will tell; a retry can follow.
+  - Only pointing to the crash report: no report exists for `exit()`, SIGKILL or a failed launch, which are the cases a big app with security SDKs is likely to hit.
+  - Always waiting for the crash report: up to 20 s more before an automatic restart. After a late crash the report is only used if it's already there.
+  - `simctl spawn log stream` running for the whole session: one more long-lived process per run, for information needed only after a stop.
+  - A `--diagnose` option: the report costs about 2 s and only on a stop, so it's always on.
+- **Consequences.**
+  - A stop takes ~2 s longer to report (one `log show`), and up to 20 s more on a start-up crash while the crash report is written.
+  - Depends on SpringBoard's and runningboardd's log wording (checked on iOS 27.2). If it changes, the summary falls back to the crash report or "The Simulator log doesn't say why", and the report still has the console.
+  - Reports contain the app's console output and paths; they stay in the cache folder and are removed by `uninstall`.

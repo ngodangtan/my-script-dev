@@ -12,7 +12,8 @@
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
 # Each save prints one line: "🔥 Injected X.swift in 0.6s" or "❌ X.swift: compile error".
 # Your first save after a launch works too (see log-filter.pl).
-# If the app stops on its own (e.g. a crash), it is rebuilt and relaunched.
+# If the app stops on its own (e.g. a crash), it says why (and saves a report),
+# then rebuilds and relaunches it.
 # Saving a new or renamed .swift file rebuilds and relaunches it too.
 #
 # How it works:
@@ -36,7 +37,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.1.2"
+TOOL_VERSION="1.2.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -516,6 +517,15 @@ except (ValueError, KeyError):
 ' || true
 }
 
+# The end of what xcodebuild wrote to stderr ($1), indented, after a newline; nothing
+# if it wrote nothing. Removes the file.
+xcodebuild_errors() {
+    local lines
+    lines="$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -12 | sed 's/^/    /' || true)"
+    rm -f "$1"
+    if [[ -n "$lines" ]]; then printf '\n  xcodebuild said:\n%s' "$lines"; fi
+}
+
 # Reads the app target's build settings: built app path, bundle id, build logs
 # folder, the target's Swift file list and the build configuration.
 #
@@ -528,6 +538,8 @@ except (ValueError, KeyError):
 APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LIST_GLOB="" TARGET_NAME=""
 load_build_settings() {
     local key value actual_config="" project_file="" config_args=() available
+    local errors="$CACHE_DIR/prime/$$.settings-errors"   # xcodebuild's stderr, shown if it fails
+    mkdir -p "$CACHE_DIR/prime"
     if [[ -n "$CONFIG_NAME" ]]; then config_args=(-configuration "$CONFIG_NAME"); fi
     while IFS='=' read -r key value; do
         case "$key" in
@@ -538,10 +550,10 @@ load_build_settings() {
             TARGET)    TARGET_NAME="$value" ;;
             CONFIG)    actual_config="$value" ;;
             PROJECT)   project_file="$value" ;;
-            ERROR)     die "$value" ;;
+            ERROR)     die "$value$(xcodebuild_errors "$errors")" ;;
         esac
     done < <(xcodebuild "${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" ${config_args[@]+"${config_args[@]}"} \
-                 -destination "id=$SIM_ID" -showBuildSettings -json 2>/dev/null | /usr/bin/python3 -c '
+                 -destination "id=$SIM_ID" -showBuildSettings -json 2>"$errors" | /usr/bin/python3 -c '
 import json, sys
 try:
     targets = json.load(sys.stdin)
@@ -561,7 +573,9 @@ print("TARGET=%s" % apps[0]["target"])
 print("CONFIG=%s" % b.get("CONFIGURATION", ""))
 print("PROJECT=%s" % b.get("PROJECT_FILE_PATH", ""))
 ' "$SCHEME_NAME")
-    [[ -n "$APP_PATH" && -n "$BUNDLE_ID" ]] || die "Could not read build settings for scheme $SCHEME_NAME."
+    [[ -n "$APP_PATH" && -n "$BUNDLE_ID" ]] \
+        || die "Could not read build settings for scheme $SCHEME_NAME.$(xcodebuild_errors "$errors")"
+    rm -f "$errors"
     if [[ -n "$CONFIG_NAME" && -n "$actual_config" && "$actual_config" != "$CONFIG_NAME" ]]; then
         available=""
         if [[ -n "$project_file" ]]; then available="$(list_configurations "$project_file")"; fi
@@ -724,6 +738,10 @@ PRIME_DIR="$CACHE_DIR/prime/$$"
 NEW_FILES="$CACHE_DIR/prime/$$.new-files"
 NOT_IN_TARGET=""    # files a rebuild didn't add to the app target, one per line; cleared by r
 
+# The current launch's console output, unfiltered (log-filter.pl hides some lines).
+# diagnose_stop puts its end in the report when the app stops.
+CONSOLE_LOG="$CACHE_DIR/prime/$$.console.log"
+
 start_app() {
     rm -rf "$PRIME_DIR"; mkdir -p "$PRIME_DIR"
     local new_files=""
@@ -731,7 +749,8 @@ start_app() {
     # SIMCTL_CHILD_* variables are passed to the app process inside the simulator.
     # stdin is /dev/null so the key reader below keeps the terminal.
     # The app's output goes through log-filter.pl: your print/NSLog lines pass
-    # unchanged, InjectionNext's lines become one status line per save.
+    # unchanged, InjectionNext's lines become one status line per save. tee keeps
+    # an unfiltered copy in CONSOLE_LOG.
     # $! is still simctl's pid (the filter runs in a process substitution).
     # The bundle links XCTest (InjectionNext can re-run tests after an injection);
     # its copy_bundle.sh copies XCTest into the app, here dyld finds it in Xcode.
@@ -743,9 +762,10 @@ start_app() {
     SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
-        > >(HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
-              HR_PROJECT_DIR="$PROJECT_DIR" \
-              perl "$TOOL_DIR/log-filter.pl") 2>&1 &
+        > >(tee "$CONSOLE_LOG" \
+              | HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
+                HR_PROJECT_DIR="$PROJECT_DIR" \
+                perl "$TOOL_DIR/log-filter.pl") 2>&1 &
     APP_PID=$!
     LAUNCHED_AT=$(date +%s)
     log "Launching with hot reload…   Keys: r = restart app · q = quit"
@@ -824,12 +844,319 @@ restart_for_new_files() {
     done <<<"$restart"
 }
 
+# MARK: - Why the app stopped
+
+# When the app stops without being asked to, diagnose_stop prints why and saves a
+# report with the details (D23). Its sources:
+#   - simctl's exit status: not 0 only when simctl couldn't launch the app at all
+#   - launchctl in the simulator: is the app in fact still running?
+#   - the Simulator log: SpringBoard's "Process exited" line (crash signal, exit()
+#     or termination by the system) and launchd's exit status (from runningboardd)
+#   - the crash report in ~/Library/Logs/DiagnosticReports (written ~10 s after a crash)
+#   - the app's unfiltered console output (CONSOLE_LOG)
+REPORTS_DIR="$CACHE_DIR/reports"
+REPORTS_KEPT=20
+
+# A path under your home folder written as ~/…, to keep messages short.
+short_path() {
+    if [[ "$1" == "$HOME/"* ]]; then printf '~/%s' "${1#"$HOME"/}"; else printf '%s' "$1"; fi
+}
+
+# Reads crash reports (.ips files: a JSON header line, then a JSON body).
+#   find BUNDLE_ID PID SINCE  newest report of that app process written since SINCE (epoch s)
+#   summary PATH              KEY<tab>value lines: EXCEPTION, MESSAGE, WHERE, INJECTION
+#   details PATH              readable text: exception, messages, the crashed thread's frames
+crash_report() {
+    /usr/bin/python3 - "$@" 2>/dev/null <<'PY' || true
+import glob, json, os, sys
+
+def load(path):
+    with open(path) as f:
+        head = json.loads(f.readline())
+        return head, json.loads(f.read())
+
+mode, args = sys.argv[1], sys.argv[2:]
+if mode == "find":
+    bundle, pid, since = args[0], args[1], float(args[2])
+    found = []
+    for path in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")):
+        try:
+            mtime = os.path.getmtime(path)
+            if mtime < since:
+                continue
+            head, body = load(path)
+        except (OSError, ValueError):
+            continue
+        if head.get("bundleID") == bundle and (not pid or str(body.get("pid")) == pid):
+            found.append((mtime, path))
+    if found:
+        print(max(found)[1])
+    sys.exit()
+
+head, body = load(args[0])
+images = body.get("usedImages", [])
+threads = body.get("threads", [])
+crashed = next((t for t in threads if t.get("triggered")), None)
+if crashed is None and threads:
+    crashed = threads[min(body.get("faultingThread", 0), len(threads) - 1)]
+frames = (crashed or {}).get("frames", [])
+
+def image(frame):
+    i = frame.get("imageIndex", -1)
+    return images[i] if 0 <= i < len(images) else {}
+
+def in_app(frame):
+    return "/Containers/Bundle/Application/" in image(frame).get("path", "")
+
+def in_hot_reload(frame):   # InjectionNext's bundle or the AutoReload helper
+    img = image(frame)
+    return "iOSInjection" in img.get("path", "") or img.get("name") == "AutoReload.dylib"
+
+def frame_text(frame):
+    img = image(frame)
+    name = img.get("name") or os.path.basename(img.get("path", "")) or "???"
+    if "symbol" in frame:
+        text = "%s + %d" % (frame["symbol"], frame.get("symbolLocation", 0))
+    else:
+        text = "0x%x" % frame.get("imageOffset", 0)
+    if not frame.get("sourceFile", "<").startswith("<"):   # not "<compiler-generated>"
+        text += " (%s:%s)" % (os.path.basename(frame["sourceFile"]), frame.get("sourceLine", "?"))
+    return "%s · %s" % (name, text)
+
+exc, term = body.get("exception", {}), body.get("termination", {})
+exception = exc.get("type", "")
+if exc.get("signal"):
+    exception += " (%s)" % exc["signal"]
+if exc.get("subtype"):
+    exception += ": " + exc["subtype"]
+messages = [m.strip() for ms in body.get("asi", {}).values() for m in ms if m.strip()]
+messages += [d.strip() for d in term.get("details", []) if d.strip()]
+# The innermost frame in code that isn't the system's: the app's or hot reload's.
+where = next((f for f in frames if in_app(f) or in_hot_reload(f)), frames[0] if frames else None)
+
+if mode == "summary":
+    if exception:
+        print("EXCEPTION\t" + exception)
+    if messages:
+        print("MESSAGE\t" + messages[0].splitlines()[0][:300])
+    if where:
+        print("WHERE\t" + frame_text(where))
+        if in_hot_reload(where):
+            print("INJECTION\t" + image(where).get("name", "?"))
+else:
+    print("Exception:   " + (exception or "?"))
+    if term:
+        print("Termination: %s %s%s" % (term.get("namespace", ""), term.get("indicator", term.get("code", "")),
+                                        " (sent by %s)" % term["byProc"] if term.get("byProc") else ""))
+    for m in messages:
+        print("Message:     " + m.replace("\n", "\n             "))
+    if crashed is not None:
+        label = crashed.get("name") or crashed.get("queue") or ""
+        print("Crashed thread %d%s:" % (threads.index(crashed), " (%s)" % label if label else ""))
+        for i, f in enumerate(frames[:40]):
+            print("  %2d  %s" % (i, frame_text(f)))
+        if len(frames) > 40:
+            print("  … %d more frames" % (len(frames) - 40))
+PY
+}
+
+# Prints why the app stopped and saves a report with everything that was found.
+#   $1 = simctl's exit status   $2 = seconds since launch
+#   $3 = 1 when the app won't be restarted (start-up stop): then it's worth waiting
+#        for the crash report
+diagnose_stop() {
+    local status="$1" elapsed="$2" early="$3"
+    local pid="" running="" all_log="" end_log="" app_log="" context="" pending="" launchd=""
+    local exit_code="" signal="" crashed="" reason="" hint="" launch_error="" output_line=""
+    local crash="" exception="" message="" where="" injection="" key value i report summary exe
+    err "The app stopped ${elapsed}s after launching."
+
+    # Is the app in fact still running? Then only simctl ended.
+    pid="$(xcrun simctl spawn "$SIM_ID" launchctl list 2>/dev/null \
+           | awk -v label="UIKitApplication:$BUNDLE_ID[" '$1 ~ /^[0-9]+$/ && index($3, label) == 1 { print $1; exit }' \
+           || true)"
+    if [[ -n "$pid" ]]; then running=1; fi
+
+    if [[ -z "$running" ]]; then
+        # How it ended (SpringBoard, runningboardd), and the app's own errors and faults.
+        exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist" 2>/dev/null \
+               || basename "$APP_PATH" .app)"
+        all_log="$(xcrun simctl spawn "$SIM_ID" log show --style compact \
+            --start "$(date -r $((LAUNCHED_AT - 2)) '+%Y-%m-%d %H:%M:%S')" \
+            --predicate "(eventMessage CONTAINS \"app<$BUNDLE_ID\" AND ((process == \"SpringBoard\" AND (eventMessage CONTAINS \"Process exited\" OR eventMessage CONTAINS \"pending exit\")) OR (process == \"runningboardd\" AND eventMessage CONTAINS \"termination reported\"))) OR (process == \"$exe\" AND (messageType == error OR messageType == fault))" \
+            2>/dev/null || true)"
+        # The app's pid: from the last "Process exited" line, else from simctl's
+        # "<bundle id>: <pid>" line (simctl only prints it when it exits normally).
+        pid="$(sed -nE "s/.*Process exited: .*app<$BUNDLE_ID>:([0-9]+).*/\1/p" <<<"$all_log" | tail -1 || true)"
+        if [[ -z "$pid" ]]; then
+            pid="$(tr -d '\r' 2>/dev/null < "$CONSOLE_LOG" | awk -v p="$BUNDLE_ID: " '
+                index($0, p) == 1 && substr($0, length(p) + 1) ~ /^[0-9]+$/ { pid = substr($0, length(p) + 1) }
+                END { print pid }' || true)"
+        fi
+    fi
+
+    # No pid and a failing simctl: the app never started.
+    if [[ -z "$pid" ]] && (( status != 0 )); then
+        launch_error="$(tr -d '\r' 2>/dev/null < "$CONSOLE_LOG" | sed -n '/An error was encountered/,$p' \
+                        | sed -E 's/^[[:space:]]+//' | head -8 || true)"
+    fi
+
+    if [[ -n "$pid" && -z "$running" ]]; then
+        end_log="$(grep -E '^[0-9]{4}-[^ ]+ [^ ]+ +[A-Za-z]+ +(SpringBoard|runningboardd)\[' <<<"$all_log" \
+                   | grep -F ">:$pid" || true)"
+        app_log="$(grep -vE '^Timestamp|^[0-9]{4}-[^ ]+ [^ ]+ +[A-Za-z]+ +(SpringBoard|runningboardd)\[' <<<"$all_log" \
+                   | tail -100 || true)"
+        # "<RBSProcessExitContext| voluntary>" or "… domain:signal(2) code:SIGSEGV(11)>>"
+        context="$(sed -nE 's/.*Process exited: .*<RBSProcessExitContext\| *(.*)>\.?$/\1/p' <<<"$end_log" | head -1 || true)"
+        if [[ "$context" == *domain:* ]]; then
+            context="$(sed -E 's/.*(domain:[^>]*).*/\1/' <<<"$context")"
+        fi
+        pending="$(sed -nE 's/.*pending exit for reason: (.*)$/\1/p' <<<"$end_log" | head -1 || true)"
+        if [[ "$pending" == "workspace client connection invalidated" ]]; then pending=""; fi
+        # launchd's (domain, code, wait status); domain 0 is a normal exit.
+        launchd="$(sed -nE 's/.*termination reported by launchd \(([0-9]+), ([0-9]+), ([0-9]+)\).*/\1 \3/p' \
+                   <<<"$end_log" | head -1 || true)"
+        if [[ "$launchd" == "0 "* ]]; then exit_code=$(( ${launchd#0 } >> 8 & 255 )); fi
+    fi
+
+    signal="$(sed -nE 's/.*code:(SIG[A-Z]+).*/\1/p' <<<"$context")"
+    case "$signal" in
+        SIGSEGV|SIGBUS|SIGILL|SIGFPE|SIGTRAP|SIGABRT|SIGSYS) crashed=1 ;;
+    esac
+
+    # A crash report is written about 10 s after a crash. Waited for only when the
+    # app won't be restarted anyway and the stop was, or may have been, a crash.
+    if [[ -n "$pid" && -z "$running" && ( -n "$crashed" || -z "$context" ) ]]; then
+        crash="$(crash_report find "$BUNDLE_ID" "$pid" $((LAUNCHED_AT - 2)))"
+        if [[ -z "$crash" && -n "$early" ]]; then
+            printf '   Waiting for the crash report (the Simulator takes about 10 s to write it)…\n' >&2
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                sleep 1
+                crash="$(crash_report find "$BUNDLE_ID" "$pid" $((LAUNCHED_AT - 2)))"
+                if [[ -n "$crash" ]]; then break; fi
+            done
+        fi
+    fi
+    if [[ -n "$crash" ]]; then
+        while IFS=$'\t' read -r key value; do
+            case "$key" in
+                EXCEPTION) exception="$value" ;;
+                MESSAGE)   message="$value" ;;
+                WHERE)     where="$value" ;;
+                INJECTION) injection="$value" ;;
+            esac
+        done < <(crash_report summary "$crash")
+    fi
+
+    # The app's last words, if it printed a fatal error.
+    output_line="$(tr -d '\r' 2>/dev/null < "$CONSOLE_LOG" \
+        | grep -aE 'Fatal error|dyld\[[0-9]+\]|uncaught exception|Assertion failure|Precondition failed' \
+        | tail -1 | cut -c1-300 || true)"
+
+    if [[ -z "$pid" ]] && (( status != 0 )); then
+        reason="simctl couldn't launch the app (exit status $status)."
+        hint="If it was just installed, the Simulator may still be registering it (big apps take longer). Press r to try again."
+    elif [[ -n "$running" ]]; then
+        reason="The app is still running (pid $pid). Only simctl, which streams its console, ended (exit status $status)."
+        hint="Press r to relaunch it with hot reload."
+    elif [[ -n "$crashed" ]]; then
+        reason="The app crashed ($signal)."
+        case "$signal" in
+            SIGTRAP) hint="A Swift runtime error (fatalError, force-unwrapping nil, index out of range, …) or a trap." ;;
+            SIGABRT) hint="abort(): an uncaught exception, a failed assertion, or a library dyld couldn't load." ;;
+            SIGSEGV|SIGBUS) hint="A bad memory access." ;;
+        esac
+    else
+        case "$context" in
+            voluntary)
+                reason="The app quit by itself (exit code ${exit_code:-unknown}). It didn't crash."
+                hint="Something in the app called exit(). Some apps, or security SDKs in them, quit on purpose when they find injected libraries (DYLD_INSERT_LIBRARIES) or XCTest loaded; hot reload needs both." ;;
+            *SIGKILL*)
+                reason="The app was killed (SIGKILL)${pending:+: $pending}."
+                hint="By the system or another process. No crash report is written for this." ;;
+            *signal*)
+                reason="The app was stopped by a signal from another process ($signal)${pending:+: $pending}."
+                hint="Not a crash. Killing simctl, for example, passes SIGTERM on to the app." ;;
+            *force-quit*)
+                reason="The app was terminated from outside (simctl terminate, Xcode, or swiped away in the app switcher)." ;;
+            *watchdog*|*8badf00d*)
+                reason="The system killed the app because it was unresponsive for too long ($context)."
+                hint="Its main thread was blocked, for example during launch." ;;
+            *jetsam*)
+                reason="The system killed the app for using too much memory ($context)." ;;
+            "")
+                if [[ -n "$exception" ]]; then reason="The app crashed: $exception."
+                else reason="The Simulator log doesn't say why the app stopped."; fi ;;
+            *)
+                reason="The app was stopped: $context${pending:+ ($pending)}." ;;
+        esac
+    fi
+    if [[ -n "$injection" ]]; then
+        hint="It crashed inside $injection, hot reload's code rather than the app's. Please report it with the report file below."
+    fi
+
+    summary="Why:          $reason"
+    if [[ -n "$hint" ]]; then summary+=$'\n'"              $hint"; fi
+    if [[ -n "$launch_error" ]]; then
+        summary+=$'\n'"simctl said:  $(sed '2,$s/^/              /' <<<"$launch_error")"
+    fi
+    if [[ -n "${output_line:-$message}" ]]; then summary+=$'\n'"Message:      ${output_line:-$message}"; fi
+    if [[ -n "$where" ]]; then summary+=$'\n'"Crashed in:   $where"; fi
+    if [[ -n "$crash" ]]; then summary+=$'\n'"Crash report: $(short_path "$crash")"; fi
+
+    mkdir -p "$REPORTS_DIR"
+    report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-$BUNDLE_ID.txt"
+    {
+        echo "hotreload-ios: why the app stopped"
+        echo
+        echo "Date:          $(date '+%Y-%m-%d %H:%M:%S %z')"
+        echo "Tool:          hotreload-ios $TOOL_VERSION · InjectionNext $INJECTION_VERSION ($INJECTION_APP)"
+        echo "Xcode:         $(xcodebuild -version 2>/dev/null | paste -sd' ' - || true)"
+        echo "macOS:         $(sw_vers -productVersion 2>/dev/null || true) ($(uname -m))"
+        echo "Simulator:     $(xcrun simctl list devices 2>/dev/null \
+                               | awk -v id="$SIM_ID" '/^-- / { rt = $0 } index($0, id) { sub(/^ +/, ""); print $0 " " rt }' || true)"
+        echo "Project:       $CONTAINER · scheme $SCHEME_NAME ($CONFIG_NAME) · target $TARGET_NAME"
+        echo "App:           $BUNDLE_ID · $APP_PATH"
+        echo "Launched:      $(date -r "$LAUNCHED_AT" '+%H:%M:%S'), stopped after ${elapsed}s"
+        echo "simctl status: $status"
+        echo "App pid:       ${pid:-unknown}${running:+ (still running)}"
+        echo "Network guard: ${HOTRELOAD_NETWORK_GUARD:-1}"
+        echo
+        echo "== Summary =="
+        echo "$summary"
+        echo
+        echo "== Simulator log: how the app ended =="
+        echo "${end_log:-(nothing found)}"
+        echo
+        echo "== Crash report =="
+        if [[ -n "$crash" ]]; then
+            echo "$crash"
+            crash_report details "$crash"
+        else
+            echo "None found. A crash report appears in ~/Library/Logs/DiagnosticReports about 10 s after a crash;"
+            echo "none is written when the app quits by itself or is killed with SIGKILL."
+        fi
+        echo
+        echo "== App console, last 200 lines (unfiltered) =="
+        tr -d '\r' 2>/dev/null < "$CONSOLE_LOG" | tail -200 || true
+        echo
+        echo "== Simulator log: errors and faults from the app process =="
+        echo "${app_log:-(none)}"
+    } > "$report"
+    # Keep the newest reports only.
+    ls -t "$REPORTS_DIR"/*.txt 2>/dev/null | tail -n +$((REPORTS_KEPT + 1)) \
+        | while IFS= read -r i; do rm -f "$i"; done || true
+
+    sed 's/^/   /' <<<"$summary" >&2
+    printf '   Details:      %s\n' "$(short_path "$report")" >&2
+}
+
 # Watches the keyboard and the app until you quit:
 #   r → restart (rebuild changed files + relaunch)      q → quit
 #   app stopped on its own (e.g. crashed) → restart automatically, unless it
 #   stopped within CRASH_WINDOW seconds of launching (likely a crash on start-up).
 watch_app() {
-    local key interactive=0
+    local key interactive=0 status elapsed
     [[ -t 0 ]] && interactive=1
     while true; do
         if (( interactive )); then
@@ -846,14 +1173,21 @@ watch_app() {
         if [[ -n "$APP_PID" ]]; then restart_for_new_files || true; fi
 
         if [[ -n "$APP_PID" ]] && ! kill -0 "$APP_PID" 2>/dev/null; then
-            wait "$APP_PID" 2>/dev/null || true
+            status=0
+            wait "$APP_PID" 2>/dev/null || status=$?
             APP_PID=""
-            if (( $(date +%s) - LAUNCHED_AT < CRASH_WINDOW )); then
+            elapsed=$(( $(date +%s) - LAUNCHED_AT ))
+            if (( elapsed < CRASH_WINDOW )); then
+                diagnose_stop "$status" "$elapsed" 1
                 err "The app stopped within ${CRASH_WINDOW}s of launching, so it isn't restarted automatically (to avoid a crash loop)."
-                err "Fix the code, save, then press r."
-                (( interactive )) || exit 1
+                err "Fix the cause above, save, then press r."
+                if (( ! interactive )); then
+                    rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG"
+                    exit 1
+                fi
             else
-                err "The app stopped unexpectedly. Restarting…"
+                diagnose_stop "$status" "$elapsed" ""
+                err "Restarting…"
                 restart_app || true
             fi
         fi
@@ -865,7 +1199,7 @@ quit() {
     echo
     log "Stopping"
     stop_app
-    rm -rf "$PRIME_DIR" "$NEW_FILES"
+    rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG"
     exit 0
 }
 
@@ -952,7 +1286,7 @@ uninstall() {
     done
     for link in ${links[@]+"${links[@]}"}; do items+=("command   $link"); done
     if [[ -d "$CACHE_DIR" ]]; then
-        items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionNext + helper)")
+        items+=("download  $CACHE_DIR ($(du -sh "$CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionNext + helper + reports)")
     fi
     if [[ -d "$OLD_CACHE_DIR" ]]; then
         items+=("download  $OLD_CACHE_DIR ($(du -sh "$OLD_CACHE_DIR" 2>/dev/null | cut -f1 | tr -d ' '), InjectionIII from older versions)")

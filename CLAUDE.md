@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D22). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D23). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -47,8 +47,9 @@ The pieces only make sense together:
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
     - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
     - the network-guard variables
-  - The app's console is piped through `log-filter.pl`.
+  - The app's console is piped through `tee` (unfiltered copy in `prime/<pid>.console.log`) into `log-filter.pl`.
   - `watch_app` loops on the `r`/`q` keys, restarts after a crash (with a crash-loop guard), and rebuilds/relaunches when the filter reports a new or renamed file through `HR_NEW_FILES`.
+  - Every stop the script didn't ask for goes through `diagnose_stop` (D23): `launchctl list` in the simulator, SpringBoard's `Process exited` / runningboardd's `termination reported by launchd` lines from `simctl spawn log show`, the `.ips` crash report (parsed by `crash_report`), and the console copy. It prints a `Why:` block and saves `~/Library/Caches/InjectionNext-cli/reports/*.txt`. Like `log-filter.pl`, it depends on Apple's exact log wording.
   - Settings priority: flags > env vars > `.hotreload-ios` file in the project (KEY=VALUE) > auto-detection.
 - **InjectionNext is downloaded, never vendored.**
   - It's cached in `~/Library/Caches/InjectionNext-cli/<version>/`.
