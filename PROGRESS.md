@@ -29,7 +29,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
-| Version | **1.2.0** (`hotreload-ios --version`; D19) |
+| Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Tested on a ShopRx copy changed to crash the same way (stale embedded framework, and one copied by a script) |
+| Version | **1.2.1** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -411,6 +412,37 @@ Tested on `~/hotreload-selftest` (ShopRx Debug/Release copy, already there from 
 | `bash -n` | ✅ |
 
 Not tested: the watchdog and memory (jetsam) wordings (matched on `watchdog`/`8badf00d`/`jetsam`, not seen live); a crash inside `iOSInjection`; the real big project the problem was seen on (not on this Mac); older simulator runtimes' log wording.
+
+## 2026-12-11: Launch like ⌘R, so a stale framework copy doesn't crash the app (1.2.1, D24)
+- **Problem.** On a project with many third-party frameworks the app crashed right after launch under hotreload-ios with `dyld: Symbol not found` (referenced from framework A, expected in framework B inside the `.app`), while ⌘R on the same simulator ran fine, even after a clean build.
+- **Cause.** The copy of B inside the `.app` is older than the B that A was built against. Xcode launches ⌘R with `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` set to the build products folder, so it loads the fresh B and never sees the old copy. `simctl launch` and a launch from the home screen load the app's copy. Not the injection flags (H2) or hotreload-ios's launch variables (H3): see D24.
+- **Change.** `start_app` passes `SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="<products>:<products>/PackageFrameworks"` and `SIMCTL_CHILD_DYLD_LIBRARY_PATH="<products>"`, like Xcode.
+- `DECISIONS.md` (D24), `HOT_RELOAD.md` (how-it-works launch row, troubleshooting row), `CLAUDE.md` updated.
+- Version 1.2.1 (fix).
+
+Diagnosed on the project the user named first (ShopRx with CocoaPods and SPM): all three schemes built, launched and were ready, so it didn't reproduce there. Then a copy (`~/hotreload-selftest-symbol`) was changed until it crashed the same way: framework targets A and B (B v2 adds a function that A calls) plus a pod vendoring a prebuilt B v1. Scenario 1: the pods' embed script is skipped (its input list doesn't include the B it really copies from the build products), so the app keeps an older B. Scenario 2: an extra script phase copies B v1 into the app after the embed step (survives a clean build). Regression on a fresh copy of the same project (`~/hotreload-selftest-regress`; `~/hotreload-selftest` still holds the 5 Dec copy). New simulators `hotreload-diag`, `hotreload-regress`, `hotreload-regress3` (iPhone 17 Pro, iOS 27.2). Copies, their DerivedData and the simulators deleted afterwards. "main" = 1.2.0 from a scratch copy of `main`.
+
+| Test | Result |
+|---|---|
+| Original project, schemes SIT / UAT / PROD, 1.2.0 | ✅ No crash, `Hot reload ready` (not reproduced) |
+| `-interposable` on every target: own `OTHER_LDFLAGS` kept? | ✅ Yes (`$(inherited)` keeps a pod's `-l"swiftCoreGraphics"`; `-showBuildSettings`) |
+| Framework exports with and without `-interposable` (4 pods) | ✅ Identical `nm -gU` lists: H2 ruled out |
+| Embedded pods vs build products (original project) | ✅ Same UUIDs and exports. SPM static binary frameworks differ by design (static archive vs stub dylib) |
+| Scenario 1, 1.2.0 | ❌ `Symbol not found`, A → B, same as the reported crash |
+| Scenario 1, plain `simctl launch` without any hotreload-ios variable | ❌ Same crash: H3 ruled out; a launch from the home screen crashes too |
+| Scenario 1, plain launch + only `DYLD_FRAMEWORK_PATH` = build products | ✅ Runs (why ⌘R works) |
+| Scenario 1, 1.2.1 | ✅ `Hot reload ready`; `final class` method edit → `Injected HomeViewModel.swift` |
+| Scenario 2 after deleting DerivedData, 1.2.0 | ❌ `Symbol not found` |
+| Scenario 2, 1.2.1 | ✅ `Hot reload ready`; edit → `Injected HomeViewModel.swift` |
+| Regression, 1.2.1: `struct` method (`RatingSummary.share`) and `final class` method edits | ✅ `Injected Review.swift`, `Injected HomeViewModel.swift` |
+| Regression, 1.2.1: `r` restart | ✅ Rebuilt, `Hot reload ready` |
+| `launch` command, 1.2.1: regression copy and scenario 2 | ✅ Installed, `Hot reload ready` (both) |
+| SPM static binary frameworks (Firebase) found in the build products folder | ✅ Skipped by dyld, app's copy used, no error |
+| `bash -n`, `perl -c log-filter.pl` | ✅ |
+
+Seen once, not caused by this change: on the first run in a brand-new simulator, saves didn't inject (`⚠️ Logs dir not initialised` with 1.2.1; nothing printed with 1.2.0 in a repeat on another new simulator). A second run, or **`r`**, injected with both versions. Already in `HOT_RELOAD.md` troubleshooting.
+
+Not tested: the real project the crash was seen on (confidential, not on this Mac); confirming Xcode's exact ⌘R values by reading a running app's environment (the variable names were taken from Xcode's `IDEFoundation`, the values from the repro: ⌘R's behaviour matches `DYLD_FRAMEWORK_PATH` = build products).
 
 ## Known limitations
 
