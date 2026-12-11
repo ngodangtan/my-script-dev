@@ -29,8 +29,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
-| Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Tested on a ShopRx copy changed to crash the same way (stale embedded framework, and one copied by a script) |
-| Version | **1.2.1** (`hotreload-ios --version`; D19) |
+| Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Tested on ShopRx changed to crash the same way (stale framework built in the project or as a CocoaPods pod, also copied by a script) |
+| Version | **1.2.2** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -443,6 +443,28 @@ Diagnosed on the project the user named first (ShopRx with CocoaPods and SPM): a
 Seen once, not caused by this change: on the first run in a brand-new simulator, saves didn't inject (`⚠️ Logs dir not initialised` with 1.2.1; nothing printed with 1.2.0 in a repeat on another new simulator). A second run, or **`r`**, injected with both versions. Already in `HOT_RELOAD.md` troubleshooting.
 
 Not tested: the real project the crash was seen on (confidential, not on this Mac); confirming Xcode's exact ⌘R values by reading a running app's environment (the variable names were taken from Xcode's `IDEFoundation`, the values from the repro: ⌘R's behaviour matches `DYLD_FRAMEWORK_PATH` = build products).
+
+## 2026-12-11: Launch path also covers CocoaPods pods (1.2.2, D24)
+- **Problem.** 1.2.1 still crashed on the reported app (checked on the other machine with `hotreload-ios --version` = 1.2.1): same `Symbol not found`, A → B inside the `.app`.
+- **Cause.** 1.2.1 put only the build products folder and `PackageFrameworks` on `DYLD_FRAMEWORK_PATH`. CocoaPods builds each pod into its own subfolder (`<products>/<Pod>/<Pod>.framework`), so dyld never found the fresh B and used the old copy in the app. ⌘R doesn't have this problem (Xcode passes a list of build folders, `__XCODE_BUILT_PRODUCTS_DIR_PATHS`).
+- **Change.** New `built_products_dirs`: `<products>`, each direct subfolder that contains a `.framework`, `<products>/PackageFrameworks`. Used for both `DYLD_FRAMEWORK_PATH` and `DYLD_LIBRARY_PATH`.
+- `DECISIONS.md` (D24 updated), `HOT_RELOAD.md`, `CLAUDE.md` updated.
+- Version 1.2.2 (fix).
+
+Reproduced in the ShopRx project itself (`IOS App/Test space/Testinjectioniii`, changed on request, project files backed up first): pods `FrameworkA` (calls a function only B v2 has) and `FrameworkB` (v2, from source), plus a script phase copying a prebuilt B v1 into the app after the pods' embed step. New simulator `hotreload-repro`. Regression on a fresh copy of the original project (`~/hotreload-selftest-regress`) and a new simulator `hotreload-regress` (iPhone 17 Pro, iOS 27.2); that copy, its DerivedData and its simulator deleted afterwards. The ShopRx changes and `hotreload-repro` were kept for a ⌘R check, then restored/deleted.
+
+| Test | Result |
+|---|---|
+| Pod scenario, 1.2.1 | ❌ `Symbol not found`, `Referenced from: …/FrameworkA.framework`, `Expected in: …/ShopRx.app/Frameworks/FrameworkB.framework` |
+| Pod scenario, plain launch + `DYLD_FRAMEWORK_PATH` = products + each pod folder + `PackageFrameworks` | ✅ Runs |
+| Pod scenario, 1.2.2 | ✅ `Hot reload ready`; `final class` edit → `Injected HomeViewModel.swift`; B in the app still stale |
+| Framework-target scenario (B at the top of the build products), 1.2.0 / 1.2.2 | ❌ / ✅ (1.2.2 still includes `<products>`) |
+| `built_products_dirs` on ShopRx's build products / a missing folder, under `set -euo pipefail` | ✅ `<products>`, 6 pod folders, `PackageFrameworks` / `<x>:<x>/PackageFrameworks` |
+| Regression, 1.2.2: `struct` (`RatingSummary.share`) and `final class` edits | ✅ `Injected Review.swift`, `Injected HomeViewModel.swift` (second run; the first run on the new simulator lost the first save, the known first-run issue) |
+| Regression, 1.2.2: `r` restart, `launch` command | ✅ `Hot reload ready` |
+| `bash -n` | ✅ |
+
+Not tested: a real ⌘R with the app's environment read (Xcode didn't answer AppleScript; the watcher was ready but the run wasn't done), so Xcode's exact folder list is inferred. The real app on the other machine, with 1.2.2.
 
 ## Known limitations
 

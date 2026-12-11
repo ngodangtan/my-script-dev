@@ -29,7 +29,7 @@
 #      need to open InjectionNext.app: when the bundle finds no app to connect to,
 #      it runs "standalone" (InjectionLite), watching files and recompiling
 #      inside the simulator. Like Xcode's ⌘R, it also sets DYLD_FRAMEWORK_PATH
-#      and DYLD_LIBRARY_PATH to the build products folder.
+#      and DYLD_LIBRARY_PATH to the folders the frameworks were built in.
 #   4. Edit a .swift file in any editor and save: the change is injected and the
 #      visible screen is rebuilt.
 #
@@ -38,7 +38,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.1"
+TOOL_VERSION="1.2.2"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -743,6 +743,22 @@ NOT_IN_TARGET=""    # files a rebuild didn't add to the app target, one per line
 # diagnose_stop puts its end in the report when the app stops.
 CONSOLE_LOG="$CACHE_DIR/prime/$$.console.log"
 
+# Prints the folders the build put frameworks in, ':'-separated, the way Xcode
+# passes them to an app it runs: the build products folder, each subfolder that
+# holds a framework (CocoaPods builds every pod into <products>/<Pod>/), and
+# PackageFrameworks (Swift packages). See DECISIONS.md D24.
+built_products_dirs() {
+    local products="$1" dirs="$1" d
+    for d in "$products"/*/; do
+        d="${d%/}"
+        case "${d##*/}" in
+            *.*|PackageFrameworks|XCFrameworkIntermediates) continue ;;
+        esac
+        if compgen -G "$d/*.framework" >/dev/null; then dirs="$dirs:$d"; fi
+    done
+    printf '%s' "$dirs:$products/PackageFrameworks"
+}
+
 start_app() {
     rm -rf "$PRIME_DIR"; mkdir -p "$PRIME_DIR"
     local new_files=""
@@ -755,14 +771,13 @@ start_app() {
     # $! is still simctl's pid (the filter runs in a process substitution).
     # The bundle links XCTest (InjectionNext can re-run tests after an injection);
     # its copy_bundle.sh copies XCTest into the app, here dyld finds it in Xcode.
-    # DYLD_FRAMEWORK_PATH / DYLD_LIBRARY_PATH are the ones Xcode sets for ⌘R
-    # (DECISIONS.md D24): frameworks load from the build products folder first, so
-    # a copy inside the .app that the embed step left older doesn't crash the
-    # launch with "Symbol not found" when ⌘R would run.
-    local products; products="$(dirname "$APP_PATH")"
+    # DYLD_FRAMEWORK_PATH / DYLD_LIBRARY_PATH: like Xcode's ⌘R, frameworks load
+    # from the folders they were built in first (DECISIONS.md D24), so an older
+    # copy inside the .app doesn't crash the launch with "Symbol not found".
+    local build_dirs; build_dirs="$(built_products_dirs "$(dirname "$APP_PATH")")"
     SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$INJECTION_LIB:$HELPER_LIB" \
-    SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$products:$products/PackageFrameworks" \
-    SIMCTL_CHILD_DYLD_LIBRARY_PATH="$products" \
+    SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$build_dirs" \
+    SIMCTL_CHILD_DYLD_LIBRARY_PATH="$build_dirs" \
     SIMCTL_CHILD_DYLD_FALLBACK_FRAMEWORK_PATH="$SIM_PLATFORM_DEV/Library/Frameworks:/Library/Frameworks:/System/Library/Frameworks" \
     SIMCTL_CHILD_DYLD_FALLBACK_LIBRARY_PATH="$SIM_PLATFORM_DEV/usr/lib:/usr/local/lib:/usr/lib" \
     SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" \

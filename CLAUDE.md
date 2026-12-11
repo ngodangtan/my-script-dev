@@ -45,7 +45,7 @@ The pieces only make sense together:
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
     - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
-    - `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` = the build products folder (+ `PackageFrameworks`), as Xcode's ⌘R sets them, so a stale framework copy inside the `.app` isn't loaded (D24)
+    - `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` = the folders the frameworks were built in (`built_products_dirs`: build products folder, each pod's subfolder, `PackageFrameworks`), as Xcode's ⌘R does, so a stale framework copy inside the `.app` isn't loaded (D24)
     - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
     - the network-guard variables
   - The app's console is piped through `tee` (unfiltered copy in `prime/<pid>.console.log`) into `log-filter.pl`.
