@@ -32,8 +32,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Gone on the affected app with 1.2.3 (`-no_deduplicate`); the next stop there was `Library not loaded` |
 | Launch stop `Library not loaded` when ⌘R works (D24) | ✅ Tested on a ShopRx copy with a pod not embedded (1.2.4); ⏳ to be confirmed on the affected app |
 | Saving a file of one of the app's frameworks (D25) | ✅ Start-up check covers embedded frameworks; `Could not locate command` rebuilds once |
-| Framework compiled with Whole Module hot reloads (D26) | ✅ Tested on a ShopRx copy with a 151-file Whole Module framework (1.2.6); ⏳ to be confirmed on the affected app |
-| Version | **1.2.6** (`hotreload-ios --version`; D19) |
+| Framework compiled with Whole Module hot reloads (D26) | ✅ Tested on a ShopRx copy with a 151-file Whole Module framework (1.2.6) |
+| Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7); ⏳ to be confirmed on the affected app |
+| Version | **1.2.7** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -552,6 +553,24 @@ Not tested: the affected app with 1.2.5.
 
 - The first run of 1.2.5 on a brand-new simulator also failed for a 1-file Whole Module framework; that was the known first-run issue (a second run injected), not this cause.
 - Test copy, its DerivedData and the simulator deleted afterwards.
+
+## 2026-12-12: Start-up check covers every target the build compiles (1.2.7, D27)
+- **Report:** on the affected app with 1.2.6, changing a file of a framework that isn't a target of the scheme still rebuilt and relaunched instead of injecting.
+- **Reproduced** on a ShopRx copy: a second Xcode project in the workspace with framework `ModA` (Debug/Release only, so it builds as Release; linked and embedded as an implicit dependency) and a local Swift package `PkgA` in the project folder. The start-up check didn't see either (wrong configuration folder; package not embedded), so after a ⌘R build their files had no compile command.
+- **Change:** `built_targets` reads the `Target 'X'` names from the newest build log; `all_file_lists`, `own_swift_files` and `in_build` use those targets' `.SwiftFileList` files in any configuration folder.
+- Version 1.2.7 (fix; no command, option, variable or key changed).
+
+| Test (ShopRx copy, clean state: build logs and InjectionNext's command cache deleted, then a ⌘R-style build) | 1.2.6 | 1.2.7 |
+|---|---|---|
+| Start-up | `Recompiling 81 file(s)` (app only) | `Recompiling 84 file(s)` (app + `ModA` + `PkgA`) |
+| Save `PkgA.swift` (local package), first time | ❌ `Could not locate command`, rebuild and relaunch | ✅ `Injected PkgA.swift in 0.2s` |
+| Save `ModA.swift` (other project), first and second time | ✅ injected | ✅ injected (1.4s, 0.3s) |
+| Save `ModA.swift` with no command for it in any log (separate runs, not the clean state above: the first build's log was lost) | ❌ rebuild, then `ModA.swift isn't compiled by scheme` (wrong) | ✅ recompiled at start-up; `ModA.swift` and `ModAHelper.swift` injected on the first save |
+| File lists picked (offline check against the copy's DerivedData) | | ✅ `ModA` (Release folder), `PkgA` (`-t.build`), app; no test target |
+| Regression on a fresh copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ |
+| `bash -n`, `perl -c` | | ✅ |
+
+- Test copy, its DerivedData, the simulator and the test's InjectionNext cache file deleted afterwards.
 
 ## Known limitations
 

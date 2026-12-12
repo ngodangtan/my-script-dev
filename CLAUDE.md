@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D26). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D27). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -41,7 +41,7 @@ The pieces only make sense together:
   - Find the project, pick the scheme and simulator.
   - Take the build configuration from the scheme's Run action unless one was given, and refuse a name the app's project doesn't have (`load_build_settings`, D22). Never fall back to a hard-coded `Debug`: `xcodebuild` doesn't reject an unknown name, it builds the app with the project's default configuration.
   - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES`, `SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO` (InjectionNext can only use a file's `-primary-file` command; a whole-module command has none, D26) and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate`. Without `-no_deduplicate`, a function the linker merged into another (e.g. a protocol witness identical to its getter) can be bound by name and the app crashes at launch with `Symbol not found` (D24).
-  - Make sure every Swift file of the app target and of the frameworks embedded in the app (in the project folder, not `Pods/`) is the `-primary-file` of a logged compile command (`own_swift_files`, `check_compile_commands`, D25/D26); modules still compiled whole-module (`-Owholemodule`) are named once instead (`warn_wmo_files`). Target file lists come from `<intermediates>/*.build/<Config>-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList`.
+  - Make sure every Swift file of every target the build compiles (the app, its frameworks, other projects of the workspace, local Swift packages; in the project folder, not `Pods/`) is the `-primary-file` of a logged compile command (`own_swift_files`, `check_compile_commands`, D25–D27); modules still compiled whole-module (`-Owholemodule`) are named once instead (`warn_wmo_files`). The targets are the `Target 'X'` names in the newest build log (`built_targets`); their file lists come from `<intermediates>/*.build/*-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList`, any configuration (a workspace project without the app's configuration builds as Release).
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
     - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder

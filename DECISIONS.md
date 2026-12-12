@@ -493,3 +493,17 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
 - **Consequences.**
   - The first build after updating recompiles every target that was whole-module, once. Optimised single-file builds of those targets are somewhat slower to build and less optimised across files than whole-module ones; the hot-reload build is never shipped.
   - The D25 fallback (`Could not locate command` → rebuild once) stays for new and renamed files and for modules the start-up check doesn't see (static libraries, frameworks not embedded).
+
+## D27. The start-up check covers every target the build compiles, in any configuration
+**Date:** 2026-12-12 (1.2.7)
+- **Context.** With 1.2.6, on the affected app, saving a file of a framework that isn't a target of the app's scheme (it is built as a dependency) still rebuilt and relaunched the app on the first save of each file, instead of injecting.
+- **Findings** (ShopRx copy with a second Xcode project in the workspace holding a framework `ModA`, only Debug/Release configurations, linked and embedded by the app as an implicit dependency; and a local Swift package `PkgA` in the project folder):
+  - After a ⌘R-style build (no logged commands) the first save of `PkgA.swift` gave `Could not locate command` and a rebuild on 1.2.6 (clean state: build logs and InjectionNext's command cache `/tmp/InjectionNext_<App>_iOS_Simulator_builds.plist` deleted first). On 1.2.7 it injected.
+  - The start-up check (D25) only looked at the app target and the frameworks embedded in `<App>.app/Frameworks`, and only in the app's configuration folder. A project of the workspace without the app's configuration is built with its default configuration (Release), so its `.SwiftFileList` is in `<Project>.build/Release-iphonesimulator/`. A Swift package is linked statically, so it isn't in `Frameworks/`, and its list is in `<Package>.build/<Config>-iphonesimulator/<Target>-t.build/`.
+  - The same gap made the script say `ModA.swift isn't compiled by scheme …` after the rebuild, although it was.
+  - Every build log, also one of a build that had nothing to do, names each target in the build graph as `Target 'X'` (implicit dependencies, other projects of the workspace and packages included).
+- **Decision.** `built_targets` reads those names from the newest log. `all_file_lists` returns the `.SwiftFileList` files of those targets in any `*-iphonesimulator` configuration folder; `own_swift_files` takes their files in the project folder, not under `Pods/` (remote packages are checked out in DerivedData, outside the project folder). `in_build` uses the same lists. If a log names no targets (other Xcode wording), it falls back to the D25 rule.
+- **Rejected.**
+  - **Targets from `-showBuildSettings -json`**: it lists only the scheme's explicit build entries (the app), not implicit dependencies or packages.
+  - **Every `.SwiftFileList` in DerivedData**: it includes test targets and targets of other schemes, which this build doesn't compile; their files would be touched and reported as missing on every launch.
+- **Consequences.** After a ⌘R build, the first run recompiles the files of these targets too (e.g. `Recompiling 84 file(s)` instead of 81 in the test). A file outside the project folder (a package or project next to it) still isn't watched by InjectionNext at all.

@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.6"
+TOOL_VERSION="1.2.7"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -538,7 +538,7 @@ xcodebuild_errors() {
 # passed to every build. A name the app's project doesn't have is refused here:
 # xcodebuild would silently build the app with the project's default
 # configuration (often a Release one) and the Swift packages with the given name.
-APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LISTS_GLOB="" APP_MODULE="" TARGET_NAME=""
+APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LISTS_GLOB="" CONFIG_DIR="" APP_MODULE="" TARGET_NAME=""
 load_build_settings() {
     local key value actual_config="" project_file="" config_args=() available
     local errors="$CACHE_DIR/prime/$$.settings-errors"   # xcodebuild's stderr, shown if it fails
@@ -550,6 +550,7 @@ load_build_settings() {
             BUNDLE_ID) BUNDLE_ID="$value" ;;
             LOGS_DIR)  LOGS_DIR="$value" ;;
             FILE_LISTS) SWIFT_FILE_LISTS_GLOB="$value" ;;
+            CONFIG_DIR) CONFIG_DIR="$value" ;;
             MODULE)    APP_MODULE="$value" ;;
             TARGET)    TARGET_NAME="$value" ;;
             CONFIG)    actual_config="$value" ;;
@@ -574,10 +575,13 @@ print("BUNDLE_ID=%s" % b["PRODUCT_BUNDLE_IDENTIFIER"])
 print("LOGS_DIR=%s/Logs/Build" % b["BUILD_DIR"].rsplit("/Build/Products", 1)[0])
 # Every target writes <Module>.SwiftFileList under <intermediates>/<Project>.build/
 # <Config>-iphonesimulator/<Target>.build/Objects-normal/<arch>/ (pods and Swift
-# packages too), next to the list of the app target.
+# packages too, the latter in <Target>-t.build). Any configuration: a project
+# of the workspace that lacks the configuration is built with its default
+# one (usually Release) and writes its lists there (D27).
 config_dir = os.path.dirname(os.path.dirname(b["OBJECT_FILE_DIR_normal"]))
-print("FILE_LISTS=%s/*.build/%s/*.build/Objects-normal/*/*.SwiftFileList"
-      % (os.path.dirname(os.path.dirname(config_dir)), os.path.basename(config_dir)))
+print("FILE_LISTS=%s/*.build/*-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList"
+      % os.path.dirname(os.path.dirname(config_dir)))
+print("CONFIG_DIR=%s" % os.path.basename(config_dir))
 print("MODULE=%s" % (b.get("PRODUCT_MODULE_NAME") or apps[0]["target"]))
 print("TARGET=%s" % apps[0]["target"])
 print("CONFIG=%s" % b.get("CONFIGURATION", ""))
@@ -697,20 +701,51 @@ xcodebuild_run() {
     fi
 }
 
-# The Swift file lists the last build wrote for this configuration, one per
-# target and architecture (the app's, its frameworks', pods', Swift packages').
-all_file_lists() { compgen -G "$SWIFT_FILE_LISTS_GLOB" || true; }
+# The targets the newest build log names (`Target 'X'`, also in a build that had
+# nothing to do): every target the scheme builds, implicit dependencies, other
+# projects of the workspace and Swift packages included (D27). Cached per log.
+BUILT_TARGETS="" BUILT_TARGETS_LOG=""
+built_targets() {
+    local log
+    log="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
+    if [[ -n "$log" && "$log" != "$BUILT_TARGETS_LOG" ]]; then
+        BUILT_TARGETS="$(gunzip -c "$log" 2>/dev/null | tr '\r' '\n' \
+                         | grep -aoE "Target '[^']+'" | sed -E "s/^Target '//; s/'$//" | sort -u || true)"
+        BUILT_TARGETS_LOG="$log"
+    fi
+}
 
-# The .swift files you can edit and hot reload: those of the app target and of
-# every framework embedded in the app, inside the project folder but not under
-# Pods/ (CocoaPods' read-only copies). Test targets and other schemes' targets
-# aren't embedded, so they're left out.
+# The Swift file lists, one per target and architecture, of the targets the
+# last build built (any configuration). If the log names no targets (other
+# Xcode wording), those of this configuration.
+all_file_lists() {
+    local list target
+    built_targets
+    while IFS= read -r list; do
+        [[ -n "$list" ]] || continue
+        target="${list%/Objects-normal/*}"; target="${target##*/}"
+        target="${target%.build}"; target="${target%-t}"
+        if [[ -n "$BUILT_TARGETS" ]]; then
+            if grep -Fxq -- "$target" <<<"$BUILT_TARGETS"; then printf '%s\n' "$list"; fi
+        elif [[ "$list" == */"$CONFIG_DIR"/* ]]; then
+            printf '%s\n' "$list"
+        fi
+    done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
+}
+
+# The .swift files you can edit and hot reload: those of every target the build
+# compiles (the app, its frameworks, other projects of the workspace, local Swift
+# packages), inside the project folder but not under Pods/ (CocoaPods' read-only
+# copies). Remote packages are checked out in DerivedData, outside the project
+# folder. Without target names in the log, only the app target and the
+# frameworks embedded in the app.
 own_swift_files() {
     local list module
+    built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
         module="${list##*/}"; module="${module%.SwiftFileList}"
-        if [[ "$module" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$module.framework" ]]; then
+        if [[ -n "$BUILT_TARGETS" || "$module" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$module.framework" ]]; then
             sed -E 's/\\(.)/\1/g' "$list"
         fi
     done < <(all_file_lists) | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" | sort -u || true
@@ -786,6 +821,7 @@ warn_wmo_files() {
 build_app() {
     log "Building $SCHEME_NAME ($CONFIG_NAME) with injection flags"
     xcodebuild_run || return 1
+    built_targets   # here, not in a subshell, so the cache is kept
     local missing count
     check_compile_commands; missing="$MISSING_FILES"
     if [[ -n "$missing" ]]; then
@@ -793,6 +829,7 @@ build_app() {
         log "Recompiling $count file(s) so InjectionNext can find their compile commands"
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
+        built_targets
         check_compile_commands; missing="$MISSING_FILES"
         if [[ -n "$missing" ]]; then
             count="$(wc -l <<<"$missing" | tr -d ' ')"
