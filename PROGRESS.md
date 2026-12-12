@@ -29,8 +29,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
-| Launch crash `Symbol not found` when ⌘R works (D24) | ⏳ 1.2.3 links with `-no_deduplicate`; to be confirmed on the affected app (cause found there; not reproducible here) |
-| Version | **1.2.3** (`hotreload-ios --version`; D19) |
+| Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Gone on the affected app with 1.2.3 (`-no_deduplicate`); the next stop there was `Library not loaded` |
+| Launch stop `Library not loaded` when ⌘R works (D24) | ✅ Tested on a ShopRx copy with a pod not embedded (1.2.4); ⏳ to be confirmed on the affected app |
+| Version | **1.2.4** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -486,6 +487,25 @@ Tested on a fresh copy of the original ShopRx (`~/hotreload-selftest-regress`, p
 | `bash -n` | ✅ |
 
 Not tested: the affected app with 1.2.3 (on the other machine). If it still crashes, next step is `-interposable` on the app target only (D24).
+
+## 2026-12-12: Launch paths back, next to `-no_deduplicate` (1.2.4, D24)
+- **Problem.** With 1.2.3 the `Symbol not found` was gone on the affected app, and it then stopped with `domain:dyld(6) code:1 (launch failed)`, `Library not loaded: @rpath/<ABC>.framework/<ABC>`.
+- **Cause.** The app links a framework that isn't inside the `.app`. ⌘R runs it because Xcode puts the build folders on `DYLD_FRAMEWORK_PATH`; 1.2.3 had removed hotreload-ios's equivalent (1.2.2's `built_products_dirs`).
+- **Change.** The 1.2.2 launch paths are back (`DYLD_FRAMEWORK_PATH`/`DYLD_LIBRARY_PATH` = `built_products_dirs`), and `-no_deduplicate` stays.
+- `DECISIONS.md` (D24 covers both), `HOT_RELOAD.md` (launch row, new troubleshooting row), `CLAUDE.md` updated.
+- Version 1.2.4 (fix).
+
+Tested on a copy of ShopRx (`~/hotreload-selftest-regress`) and a new simulator `hotreload-regress` (iPhone 17 Pro, iOS 27.2); copy, its DerivedData and the simulator deleted afterwards.
+
+| Test | Result |
+|---|---|
+| Copy with SnapKit removed from the pods' embed script (linked, not embedded), 1.2.3 | ❌ `domain:dyld(6) code:1 (launch failed)`, `Library not loaded: @rpath/SnapKit.framework/SnapKit` (same as reported) |
+| Same, 1.2.4 | ✅ `Hot reload ready`; `final class` edit → `Injected HomeViewModel.swift`; SnapKit still not inside the `.app` |
+| Regression (embed script restored), 1.2.4: `struct` and `final class` edits | ✅ `Injected Review.swift`, `Injected HomeViewModel.swift` |
+| Regression, 1.2.4: `r` restart, `launch` command | ✅ `Hot reload ready` |
+| `bash -n` | ✅ |
+
+Not tested: the affected app with 1.2.4.
 
 ## Known limitations
 
