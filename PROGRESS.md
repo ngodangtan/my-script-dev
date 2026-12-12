@@ -31,8 +31,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
 | Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Gone on the affected app with 1.2.3 (`-no_deduplicate`); the next stop there was `Library not loaded` |
 | Launch stop `Library not loaded` when ⌘R works (D24) | ✅ Tested on a ShopRx copy with a pod not embedded (1.2.4); ⏳ to be confirmed on the affected app |
-| Saving a file of one of the app's frameworks (D25) | ✅ Start-up check covers embedded frameworks; `Could not locate command` rebuilds once. ⏳ To be confirmed on the affected app |
-| Version | **1.2.5** (`hotreload-ios --version`; D19) |
+| Saving a file of one of the app's frameworks (D25) | ✅ Start-up check covers embedded frameworks; `Could not locate command` rebuilds once |
+| Framework compiled with Whole Module hot reloads (D26) | ✅ Tested on a ShopRx copy with a 151-file Whole Module framework (1.2.6); ⏳ to be confirmed on the affected app |
+| Version | **1.2.6** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -532,6 +533,25 @@ Tested on a copy of ShopRx (`~/hotreload-selftest-regress`) with framework targe
 | `bash -n`, `perl -c` | ✅ |
 
 Not tested: the affected app with 1.2.5.
+
+## 2026-12-12: Build every target single-file so framework files hot reload (1.2.6, D26)
+- **Report:** on the affected app with 1.2.5, saving a framework file rebuilt and relaunched instead of injecting (`Could not locate command … not compatible with "Whole Module" Compilation Mode`).
+- **Cause:** InjectionNext only uses a ` -primary-file <file> ` command from the logs (read in its source). A Whole Module target has no such command, and with many files its sources are in a `-filelist`, so a rebuild doesn't help. Its only fallback compiles the file with the app module's command.
+- **Change:** `xcodebuild_run` passes `SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO`. The start-up check (`check_compile_commands`) only counts `-primary-file` commands. A module still whole-module (`-Owholemodule`, `-wmo`) is named once per build (`warn_wmo_files`) and its files get a message on save, not a rebuild.
+- Version 1.2.6 (fix; no command, option, variable or key changed).
+
+| Test (ShopRx copy, two framework targets embedded, `FrameworkA` with 151 files, Compilation Mode Whole Module, `-O`) | 1.2.5 | 1.2.6 |
+|---|---|---|
+| Start-up | ❌ `Recompiling 150 file(s)` and `Still no compile command for 150 file(s)` on every launch | ✅ nothing to recompile |
+| Save `Gen5.swift` (DerivedData with earlier builds) | ❌ `Could not locate command`, rebuild, same message, `still has no compile command` | ✅ `Injected Gen5.swift in 0.2s`, no rebuild |
+| Save `Gen5.swift` (fresh DerivedData) | ⚠️ `Injected`, but compiled with the app module's command (InjectionNext's fallback) | ✅ injected with `FrameworkA`'s own `-primary-file` command (checked in the log) |
+| Second run (no-change build), save again | | ✅ injected in 0.2s |
+| `FrameworkA` on `SWIFT_OPTIMIZATION_LEVEL = -Owholemodule` | | ✅ `✗ FrameworkA still compile whole-module …` once, no recompiling |
+| Regression on a fresh copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ |
+| `bash -n`, `perl -c` | | ✅ |
+
+- The first run of 1.2.5 on a brand-new simulator also failed for a 1-file Whole Module framework; that was the known first-run issue (a second run injected), not this cause.
+- Test copy, its DerivedData and the simulator deleted afterwards.
 
 ## Known limitations
 

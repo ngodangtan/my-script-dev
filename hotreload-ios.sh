@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.5"
+TOOL_VERSION="1.2.6"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -688,6 +688,7 @@ xcodebuild_run() {
     local args=("${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" -configuration "$CONFIG_NAME"
                 -destination "id=$SIM_ID"
                 EMIT_FRONTEND_COMMAND_LINES=YES
+                SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO
                 'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate')
     if command -v xcbeautify >/dev/null; then
         xcodebuild "${args[@]}" build | xcbeautify --quieter
@@ -715,21 +716,69 @@ own_swift_files() {
     done < <(all_file_lists) | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" | sort -u || true
 }
 
-# Prints those files whose compile command is in none of the build logs.
-# InjectionNext can only recompile a file it finds in a logged swift-frontend
-# command (as -primary-file, or listed in a whole-module command), and a build
-# only logs the files it actually compiled; ⌘R builds log none (no
-# EMIT_FRONTEND_COMMAND_LINES).
-files_missing_compile_commands() {
-    local files logged
+# The logged swift-frontend commands of every build log, one per line.
+frontend_commands() {
+    for f in "$LOGS_DIR"/*.xcactivitylog; do
+        [[ -f "$f" ]] && gunzip -c "$f" 2>/dev/null
+    done | tr '\r' '\n' | grep -a 'swift-frontend -frontend' || true
+}
+
+# Sets MISSING_FILES to those files that are the -primary-file of none of the
+# logged commands (a function, not $(...), so WMO_FILES survives).
+# InjectionNext can only recompile a file it finds as -primary-file in a logged
+# swift-frontend command. A whole-module command has none (and with many files
+# the paths aren't even in the log, only a -filelist), so InjectionNext says
+# "Could not locate command ... not compatible with Whole Module Compilation
+# Mode", or falls back to compiling the file with the app module's command.
+# That is why the build passes SWIFT_COMPILATION_MODE=singlefile (D26). A build only logs the files it
+# actually compiled; ⌘R builds log none (no EMIT_FRONTEND_COMMAND_LINES).
+# Files of modules compiled whole-module all the same (SWIFT_OPTIMIZATION_LEVEL
+# = -Owholemodule, or -wmo in OTHER_SWIFT_FLAGS: their commands have no
+# -primary-file) go to $WMO_FILES instead, as recompiling can't help them.
+MISSING_FILES=""
+WMO_FILES=""
+WMO_MODULES=""
+check_compile_commands() {
+    local files commands primary missing list module
+    MISSING_FILES=""; WMO_FILES=""; WMO_MODULES=""
     files="$(own_swift_files)"
     [[ -n "$files" ]] || return 0
-    logged="$(for f in "$LOGS_DIR"/*.xcactivitylog; do
-                  [[ -f "$f" ]] && gunzip -c "$f" 2>/dev/null
-              done | tr '\r' '\n' | grep -a 'swift-frontend -frontend' \
-                   | grep -aoE '([^ \\]|\\.)+\.swift( |$)' \
-                   | sed -E 's/ $//; s/\\(.)/\1/g' | sort -u || true)"
-    grep -Fxv -f <(printf '%s\n' "$logged") <<<"$files" || true
+    commands="$(frontend_commands)"
+    primary="$(grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' <<<"$commands" \
+               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | sort -u || true)"
+    missing="$(grep -Fxv -f <(printf '%s\n' "$primary") <<<"$files" || true)"
+    [[ -n "$missing" ]] || return 0
+    # Modules with a whole-module command and no -primary-file command in any log
+    WMO_MODULES="$(comm -23 \
+        <(grep -a -- ' -c ' <<<"$commands" | grep -av -- '-primary-file' \
+              | grep -aoE -- '-module-name [^ ]+' | cut -d' ' -f2 | sort -u || true) \
+        <(grep -a -- '-primary-file' <<<"$commands" \
+              | grep -aoE -- '-module-name [^ ]+' | cut -d' ' -f2 | sort -u || true))"
+    if [[ -n "$WMO_MODULES" ]]; then
+        while IFS= read -r list; do
+            [[ -n "$list" ]] || continue
+            module="${list##*/}"; module="${module%.SwiftFileList}"
+            if grep -Fxq -- "$module" <<<"$WMO_MODULES"; then
+                WMO_FILES+="$(sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -f <(printf '%s\n' "$missing") || true)"$'\n'
+            fi
+        done < <(all_file_lists)
+        WMO_FILES="$(sed '/^$/d' <<<"$WMO_FILES" | sort -u)"
+    fi
+    MISSING_FILES="$(grep -Fxv -f <(printf '%s\n' "$WMO_FILES") <<<"$missing" || true)"
+}
+
+# Tells you, once per build, which of your modules are still compiled
+# whole-module and so can't be hot reloaded.
+warn_wmo_files() {
+    [[ -n "$WMO_FILES" ]] || return 0
+    local modules
+    modules="$(while IFS= read -r list; do
+                   [[ -n "$list" ]] || continue
+                   if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -f <(printf '%s\n' "$WMO_FILES") >/dev/null; then
+                       m="${list##*/}"; printf '%s\n' "${m%.SwiftFileList}"
+                   fi
+               done < <(all_file_lists) | sort -u | paste -sd, - | sed 's/,/, /g')"
+    err "${modules:-Some modules} still compile whole-module (SWIFT_OPTIMIZATION_LEVEL = -Owholemodule, or -wmo in OTHER_SWIFT_FLAGS), so their $(wc -l <<<"$WMO_FILES" | tr -d ' ') file(s) can't be hot reloaded. Choose another Optimization Level for that target's $CONFIG_NAME configuration."
 }
 
 # Builds the app. Returns non-zero (instead of exiting) when the build fails, so
@@ -738,18 +787,19 @@ build_app() {
     log "Building $SCHEME_NAME ($CONFIG_NAME) with injection flags"
     xcodebuild_run || return 1
     local missing count
-    missing="$(files_missing_compile_commands)"
+    check_compile_commands; missing="$MISSING_FILES"
     if [[ -n "$missing" ]]; then
         count="$(wc -l <<<"$missing" | tr -d ' ')"
         log "Recompiling $count file(s) so InjectionNext can find their compile commands"
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
-        missing="$(files_missing_compile_commands)"
+        check_compile_commands; missing="$MISSING_FILES"
         if [[ -n "$missing" ]]; then
             count="$(wc -l <<<"$missing" | tr -d ' ')"
             err "Still no compile command for $count file(s), e.g. $(head -3 <<<"$missing" | sed 's#.*/##' | paste -sd, - | sed 's/,/, /g'). Saving one rebuilds and relaunches once."
         fi
     fi
+    warn_wmo_files
 }
 
 install_app() {
@@ -894,6 +944,8 @@ restart_for_new_files() {
             err "$name isn't in the last build (it's outside the project folder). Press r to rebuild, then save again."
         elif grep -Fxq -- "$f" <<<"$NOT_IN_TARGET"; then
             err "$name isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If you just added it to a target, press r."
+        elif grep -Fxq -- "$f" <<<"$WMO_FILES"; then
+            err "$name is compiled whole-module, so it can't be hot reloaded (see the warning at start-up). Press r to rebuild and relaunch with the change."
         elif grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
             err "$name still has no compile command InjectionNext can use after a rebuild, so it can't be hot reloaded. Press r to rebuild and relaunch with the change."
         else
