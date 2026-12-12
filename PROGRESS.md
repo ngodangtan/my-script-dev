@@ -29,8 +29,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | SwiftUI screens left alone instead of blanked | ✅ Tested (message shown, app kept running) |
 | `.hotreload-ios` per-project file | ✅ Parser unit-tested (quotes, spaces, comments, unknown key, no trailing newline) |
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
-| Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Tested on ShopRx changed to crash the same way (stale framework built in the project or as a CocoaPods pod, also copied by a script) |
-| Version | **1.2.2** (`hotreload-ios --version`; D19) |
+| Launch crash `Symbol not found` when ⌘R works (D24) | ⏳ 1.2.3 links with `-no_deduplicate`; to be confirmed on the affected app (cause found there; not reproducible here) |
+| Version | **1.2.3** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -465,6 +465,27 @@ Reproduced in the ShopRx project itself (`IOS App/Test space/Testinjectioniii`, 
 | `bash -n` | ✅ |
 
 Not tested: a real ⌘R with the app's environment read (Xcode didn't answer AppleScript; the watcher was ready but the run wasn't done), so Xcode's exact folder list is inferred. The real app on the other machine, with 1.2.2.
+
+## 2026-12-12: Link with `-no_deduplicate` (1.2.3, D24)
+- **Problem.** 1.2.2 didn't fix the reported crash either. Claude on the affected machine found the cause: a binary binds a protocol witness by name at launch, but in the defining binary the witness is a local alias of the property getter (the getter is used only by that protocol), so it isn't exported.
+- **Cause.** The linker deduplicates identical functions in optimized targets (Xcode turns deduplication off only when `GCC_OPTIMIZATION_LEVEL` is 0), turning the witness into an alias. `-interposable`, which hotreload-ios passes to every target and ⌘R doesn't, makes references bind by name.
+- **Change.** `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate`. The 1.2.1/1.2.2 launch paths (`DYLD_FRAMEWORK_PATH`/`DYLD_LIBRARY_PATH`, `built_products_dirs`) are removed.
+- `DECISIONS.md` (D24 rewritten), `HOT_RELOAD.md` (build row, troubleshooting row), `CLAUDE.md` updated.
+- Version 1.2.3 (fix).
+
+Tested on a fresh copy of the original ShopRx (`~/hotreload-selftest-regress`, project files from the backup taken before the repro changes) and a new simulator `hotreload-regress` (iPhone 17 Pro, iOS 27.2); copy, its DerivedData and the simulator deleted afterwards.
+
+| Test | Result |
+|---|---|
+| `swiftc -O` dylib, getter + witnesses of a self-independent property | Same address (merged) without `-no_deduplicate`; separate addresses with it. `-disable-llvm-merge-functions-pass`: still merged |
+| Xcode's rule for `-no_deduplicate` | `Ld.xcspec`: `LD_DONT_RUN_DEDUPLICATION`, default YES, only when `GCC_OPTIMIZATION_LEVEL` is 0 |
+| Bind by name to the witness alias | Not reproduced (6 compiler/link combinations, with and without `-interposable`) |
+| Link commands of the regression build | ✅ Every framework and `ShopRx.debug.dylib`: `-interposable` once, `-no_deduplicate` twice (Xcode's + ours); build succeeds |
+| Regression, 1.2.3: `struct` (`RatingSummary.share`) and `final class` edits | ✅ `Injected Review.swift`, `Injected HomeViewModel.swift` (second run; first run on the new simulator injected nothing, the known first-run issue) |
+| Regression, 1.2.3: `r` restart, `launch` command | ✅ `Hot reload ready` |
+| `bash -n` | ✅ |
+
+Not tested: the affected app with 1.2.3 (on the other machine). If it still crashes, next step is `-interposable` on the app target only (D24).
 
 ## Known limitations
 

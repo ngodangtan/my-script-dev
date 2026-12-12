@@ -40,12 +40,11 @@ The pieces only make sense together:
 - **`hotreload-ios.sh`** is the whole pipeline.
   - Find the project, pick the scheme and simulator.
   - Take the build configuration from the scheme's Run action unless one was given, and refuse a name the app's project doesn't have (`load_build_settings`, D22). Never fall back to a hard-coded `Debug`: `xcodebuild` doesn't reject an unknown name, it builds the app with the project's default configuration.
-  - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable`.
+  - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate`. Without `-no_deduplicate`, a function the linker merged into another (e.g. a protocol witness identical to its getter) can be bound by name and the app crashes at launch with `Symbol not found` (D24).
   - Make sure every source file has a compile command in a build log (`files_missing_compile_commands`).
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
     - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
-    - `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` = the folders the frameworks were built in (`built_products_dirs`: build products folder, each pod's subfolder, `PackageFrameworks`), as Xcode's ⌘R does, so a stale framework copy inside the `.app` isn't loaded (D24)
     - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
     - the network-guard variables
   - The app's console is piped through `tee` (unfiltered copy in `prime/<pid>.console.log`) into `log-filter.pl`.
