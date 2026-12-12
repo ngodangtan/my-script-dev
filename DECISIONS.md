@@ -448,3 +448,28 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - Optimized targets link a little slower and get slightly bigger in the hot-reload build. Unoptimized (Debug) targets already had `-no_deduplicate` from Xcode; passing it twice is harmless.
   - Under hotreload-ios a framework missing from the `.app`, or an older copy in it, is hidden exactly as under ⌘R. A launch from the home screen still uses only the `.app` and can still fail; that is a problem in the project's embed step.
   - Xcode's exact folder list for ⌘R is inferred (`__XCODE_BUILT_PRODUCTS_DIR_PATHS` in `IDEFoundation`, behaviour of the repros), not read from a running app. A framework built deeper than one subfolder would still be missed.
+
+## D25. Compile commands for framework files too, and rebuild once when InjectionNext can't find one
+**Date:** 2026-12-12 (1.2.5)
+- **Context.** On the affected app (D24), once it launched, saving a file that isn't in the app target (it belongs to one of the app's frameworks) printed `⚠️ Could not locate command for …swift. Try editing a file and rebuilding/reopening your project. InjectionNext is not compatible with "Whole Module" Compilation Mode.` and nothing was injected; `r` (rebuild and relaunch) showed the change.
+  - InjectionLite looks for the saved file in every `*.xcactivitylog` of the app's DerivedData, newest first (`for log in $(ls -t *.xcactivitylog) … grep " -primary-file <file>"`, plus a second pattern for whole-module commands). It doesn't care which target the file belongs to: InjectionNext needs no change.
+  - Since Xcode 16.3 a log only contains compile commands when `EMIT_FRONTEND_COMMAND_LINES=YES` (⌘R doesn't set it), and an incremental build only logs the files it recompiles. `files_missing_compile_commands` touched and rebuilt files without a command, but only the app target's (`<App>.SwiftFileList`). A framework file last compiled by ⌘R has no command anywhere.
+  - Its log check only counted `-primary-file <path>`. A target in Whole Module mode logs one command listing every file and no `-primary-file`, so on such a target (tested: the app target set to `wholemodule` + `-O`) every launch touched all 81 files, rebuilt, and printed all 81 paths as `Still no compile command`, although injection worked.
+  - The message is the same one seen on a first run in a new simulator (after `⚠️ Logs dir not initialised`), where `r` also helped.
+  - On ShopRx (framework targets embedded in the app, built ⌘R-style first) the exact failure didn't reproduce: hotreload-ios's own build recompiled the frameworks, and InjectionLite kept finding commands even with every build log deleted before `launch` (it remembers them). So the fallback below was tested by handing the file over directly.
+- **Decision.**
+  - `own_swift_files`: the Swift files of the app target and of every target whose framework is embedded in the app (`<App>.app/Frameworks/<Module>.framework`), from the targets' `.SwiftFileList` files (`<intermediates>/*.build/<Config>-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList`), inside the project folder and not under `Pods/`. `files_missing_compile_commands` checks those.
+  - A file counts as logged when it appears in any logged `swift-frontend -frontend` command, as `-primary-file` or in a whole-module file list. "Still no compile command" now prints a count and three names.
+  - log-filter.pl hands `⚠️ Could not locate command for <path>` to the new-file restart (`HR_NEW_FILES`), once per file per launch. The script rebuilds and relaunches once per file (`REBUILT_FOR`); if the same file comes back, it prints that a rebuild didn't help and to press `r`. `r` clears it. `⚠️ Logs dir not initialised` is no longer printed (the `Could not locate` line that follows it is handled).
+  - `in_app_target` becomes `in_build`: a file in any target's file list counts as compiled, so a framework file isn't reported as "not part of the target". Its `grep` reads to the end: with `pipefail`, `grep -q` exiting early made the next `sed` fail and turned a match into "no".
+- **Rejected alternatives.**
+  - Changing InjectionNext: it already searches every log and every target. The missing piece is a logged command.
+  - Checking every target's file list, embedded or not: test targets and other schemes' targets would be touched on every launch and never get a command.
+  - Telling targets apart by the file lists' modification times: a build that changes nothing doesn't rewrite them.
+  - Forcing `SWIFT_COMPILATION_MODE=singlefile` on the command line: whole-module targets already inject existing files (tested), and it would rebuild every whole-module target once and change the build more than needed. Only a new file in such a target needs `r`.
+- **Consequences.**
+  - The first run after a ⌘R build recompiles the project's own framework files once, besides the app target's.
+  - A static library or a framework not embedded in the app isn't in the start-up check. Its first save rebuilds and relaunches once (the fallback), then injects.
+  - The fallback also covers the first-run "Logs dir not initialised" case: the first save rebuilds and relaunches instead of doing nothing.
+  - A module name that differs from its framework's name (e.g. a pod `Foo-Bar` with module `Foo_Bar`) isn't matched by the start-up check; the fallback covers it.
+

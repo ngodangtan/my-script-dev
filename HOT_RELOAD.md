@@ -107,8 +107,9 @@ While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. 
   |---|---|
   | `🔥 Injected X.swift in 0.6s · reloaded HomeViewController` | Done. The time is from your save to the screen reload. |
   | `❌ X.swift: compile error, not injected. Fix it and save again.` (red, followed by the compiler message) | The app keeps running the old code. Fix the error and save. InjectionNext tries each failed compile twice; you see it once. |
-  | `▸ New or renamed file: X.swift. Rebuilding and restarting…` | New files need one rebuild before they can be injected, so the script does it for you (see "New and renamed files" below). |
-  | `✗ X.swift isn't part of target MyApp, so it can't be hot reloaded…` | The rebuild didn't add the file to the app (e.g. a test file). Saving it again only prints this line. |
+  | `▸ No compile command yet for X.swift (new or renamed, or last built by ⌘R). Rebuilding and restarting…` | InjectionNext found no compile command for the file, so the script rebuilds once for you (see "New and renamed files" below). |
+  | `✗ X.swift isn't compiled by scheme MyApp…` | The rebuild didn't compile the file (e.g. a test file). Saving it again only prints this line. |
+  | `✗ X.swift still has no compile command InjectionNext can use after a rebuild…` | One rebuild didn't help (e.g. a new file in a Whole Module target). Press `r` to see the change. |
   | `🔥 AutoReload: X is a SwiftUI screen; …` | See "SwiftUI screens" in section 5. |
 
   Other InjectionNext warnings are still shown (yellow), and errors in red.
@@ -124,12 +125,15 @@ it writes a throwaway `hotreload-ios-prime.swift` into a private folder (`~/Libr
 that only this session watches, then prints `🔥 Hot reload ready`. This repeats after every launch, `r`
 and automatic restart. The folder is removed when you quit.
 
-**New and renamed files.** InjectionNext can only recompile a file whose compile command is in the last build,
-so a new or renamed `.swift` file can't be injected. When you save one, the script rebuilds and relaunches the
-app by itself (`▸ New or renamed file: X.swift. Rebuilding and restarting…`); the app then runs with the new
-file, and later saves to it inject as usual. If the file is still not part of the app target after that
-rebuild (a test file, or a file not ticked for the app target in an older-style project), the script says so
-and doesn't restart for that file again; press `r` once you've added it to the target. Files outside the
+**New and renamed files, and files of your frameworks.** InjectionNext can only recompile a file whose compile
+command is in a build log, so a new or renamed `.swift` file can't be injected, nor can a file of one of your
+frameworks or modules that was last built by Xcode (⌘R builds log no compile commands). At start-up the script
+makes sure every Swift file of the app target and of the frameworks embedded in the app (inside the project
+folder, not under `Pods/`) has one, recompiling the ones that don't. For anything still missing, when you save
+it the script rebuilds and relaunches the app by itself (`▸ No compile command yet for X.swift … Rebuilding and
+restarting…`); the app then runs with the change, and later saves to it inject as usual. If the rebuild doesn't
+compile the file (a test file, or a file in no target), or a second save still finds no command, the script says
+so and doesn't restart for that file again; press `r` once you've fixed it. Files outside the
 project folder only get a message. Deleting a file doesn't trigger anything: press `r`. To press `r` yourself
 instead, set `AUTO_RESTART=0` (environment or `.hotreload-ios`); you then get the old
 `❌ X.swift isn't in the last build … Press r` line.
@@ -397,7 +401,7 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 |---|---|
 | `hotreload-ios` (`~/Developer/hotreload-ios/hotreload-ios.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
-| **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>• `OTHER_LDFLAGS += -Xlinker -no_deduplicate`: stops the linker merging identical functions; with `-interposable`, a merged one can otherwise be looked up by name at launch and not be found (D24)<br>If a source file's compile command isn't in any build log, the script touches that file and builds again. |
+| **Build** | Runs `xcodebuild` with two settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>• `OTHER_LDFLAGS += -Xlinker -no_deduplicate`: stops the linker merging identical functions; with `-interposable`, a merged one can otherwise be looked up by name at launch and not be found (D24)<br>If a Swift file of the app target or of a framework embedded in the app has no compile command in any build log (as `-primary-file` or in a whole-module command), the script touches that file and builds again (D25). |
 | **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionNext's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. The bundle links XCTest (InjectionNext can re-run tests after an injection); InjectionNext's own `copy_bundle.sh` copies XCTest into the app, so instead the script points dyld at the XCTest in the selected Xcode (`DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`). Like Xcode's ⌘R, it also sets `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` to the folders the frameworks were built in (the build products folder, each CocoaPods pod's subfolder, `PackageFrameworks`), so frameworks load from there before the copies inside the `.app`. |
 | **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. When it stops, the script works out why from `simctl`'s exit status, `launchctl` in the simulator, SpringBoard's `Process exited` line in the Simulator log, the crash report and the app's unfiltered console (kept in `~/Library/Caches/InjectionNext-cli/prime/<pid>.console.log` while it runs), and saves a report under `~/Library/Caches/InjectionNext-cli/reports/`. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
 | **Standalone mode** | The bundle first tries to connect to InjectionNext.app on `127.0.0.1:8887`. When nothing answers, it runs standalone (InjectionNext's InjectionLite code): the file watcher and recompiling run inside the simulator, so InjectionNext.app never needs to run. It watches only the project folder and DerivedData (`INJECTION_DIRECTORIES`). |
@@ -449,9 +453,10 @@ in-process check. The file check is what makes sure the code is the published, a
 | `🔥 Hot reload ready` never appears / `✗ InjectionNext.app is running…` | Your app connected to InjectionNext.app instead of running standalone. Quit InjectionNext.app (menu bar icon › Quit) and press **`r`**. |
 | Nothing ever injects (project was moved or copied) | Standalone InjectionNext ignores files under `~/Library` and hidden (`.`) folders, and paths through a symlink such as `/tmp` don't match the build log. Keep the project in a normal folder such as `~/Desktop` or `~/Developer`. |
 | A view model change doesn't show up | Make sure the terminal shows `🔥 AutoReload: reloaded … (old Rx bindings disposed)`. If it shows `reloaded …` **without** "(old Rx bindings disposed)", the screen has no `disposeBag` property (not a `BaseViewController` subclass), so the old bindings keep running. Re-run the script. |
-| `▸ New or renamed file: X.swift. Rebuilding and restarting…` (raw: `⚠️ Valid object path not found` or `Log scanning failed`) | Expected for a new or renamed file. It also happens when the build log no longer has that file's compile command (for example, Xcode or another `xcodebuild` run replaced it); the rebuild records it again. With `AUTO_RESTART=0` you get `❌ X.swift isn't in the last build` instead: press **`r`**. |
-| `✗ X.swift isn't part of target MyApp…` | The file isn't compiled into the app (a test file, or not ticked for the app target). Add it to the target in Xcode if it should be, then press **`r`**. |
-| `⚠️ Logs dir not initialised` / `⚠️ logsDir seems to be incorrect` | Press **`r`** (or use `run`, not `launch`) so a fresh build log exists. |
+| `▸ No compile command yet for X.swift … Rebuilding and restarting…` (raw: `⚠️ Valid object path not found`, `Log scanning failed` or `⚠️ Could not locate command for …`) | Expected for a new or renamed file, and for the first save of a framework file last built by Xcode. It also happens when the build log no longer has that file's compile command; the rebuild records it again. With `AUTO_RESTART=0` you get `❌ X.swift isn't in the last build` / `has no compile command in the build logs` instead: press **`r`**. |
+| `✗ X.swift still has no compile command InjectionNext can use after a rebuild…` | A rebuild didn't give InjectionNext a usable command (seen for a new file in a target compiled with Whole Module). Press **`r`** to rebuild and relaunch with the change; to hot reload it, build that target with Compilation Mode "Incremental" in the configuration you run. |
+| `✗ X.swift isn't compiled by scheme MyApp…` | No target the scheme builds compiles the file (a test file, or not ticked for any target). Add it to a target in Xcode if it should be, then press **`r`**. |
+| `⚠️ Logs dir not initialised` / `⚠️ logsDir seems to be incorrect` | Usually followed by `Could not locate command`, which now rebuilds and relaunches by itself. If not, press **`r`** (or use `run`, not `launch`) so a fresh build log exists. |
 | `❌ X.swift: compile error, not injected` | Fix the error shown below it and save again. No restart needed. |
 | `ℹ️ … add a build setting … EMIT_FRONTEND_COMMAND_LINES` / `-Xlinker -interposable` (only with `--verbose`) | **Ignore it.** Both are passed on the command line, not stored in the project file. |
 | `Class _TtC6ShopRx… is implemented in both …` (only with `--verbose`) | **Ignore it.** It is expected; InjectionNext prints "Ignore messages about duplicate classes" right after. |

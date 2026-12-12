@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.4"
+TOOL_VERSION="1.2.5"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -538,7 +538,7 @@ xcodebuild_errors() {
 # passed to every build. A name the app's project doesn't have is refused here:
 # xcodebuild would silently build the app with the project's default
 # configuration (often a Release one) and the Swift packages with the given name.
-APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LIST_GLOB="" TARGET_NAME=""
+APP_PATH="" BUNDLE_ID="" LOGS_DIR="" SWIFT_FILE_LISTS_GLOB="" APP_MODULE="" TARGET_NAME=""
 load_build_settings() {
     local key value actual_config="" project_file="" config_args=() available
     local errors="$CACHE_DIR/prime/$$.settings-errors"   # xcodebuild's stderr, shown if it fails
@@ -549,7 +549,8 @@ load_build_settings() {
             APP_PATH)  APP_PATH="$value" ;;
             BUNDLE_ID) BUNDLE_ID="$value" ;;
             LOGS_DIR)  LOGS_DIR="$value" ;;
-            FILE_LIST) SWIFT_FILE_LIST_GLOB="$value" ;;
+            FILE_LISTS) SWIFT_FILE_LISTS_GLOB="$value" ;;
+            MODULE)    APP_MODULE="$value" ;;
             TARGET)    TARGET_NAME="$value" ;;
             CONFIG)    actual_config="$value" ;;
             PROJECT)   project_file="$value" ;;
@@ -557,7 +558,7 @@ load_build_settings() {
         esac
     done < <(xcodebuild "${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" ${config_args[@]+"${config_args[@]}"} \
                  -destination "id=$SIM_ID" -showBuildSettings -json 2>"$errors" | /usr/bin/python3 -c '
-import json, sys
+import json, os, sys
 try:
     targets = json.load(sys.stdin)
 except ValueError:
@@ -571,7 +572,13 @@ if "iphonesimulator" not in b.get("SUPPORTED_PLATFORMS", ""):
 print("APP_PATH=%s/%s" % (b["TARGET_BUILD_DIR"], b["WRAPPER_NAME"]))
 print("BUNDLE_ID=%s" % b["PRODUCT_BUNDLE_IDENTIFIER"])
 print("LOGS_DIR=%s/Logs/Build" % b["BUILD_DIR"].rsplit("/Build/Products", 1)[0])
-print("FILE_LIST=%s/*/%s.SwiftFileList" % (b["OBJECT_FILE_DIR_normal"], b.get("PRODUCT_MODULE_NAME") or apps[0]["target"]))
+# Every target writes <Module>.SwiftFileList under <intermediates>/<Project>.build/
+# <Config>-iphonesimulator/<Target>.build/Objects-normal/<arch>/ (pods and Swift
+# packages too), next to the list of the app target.
+config_dir = os.path.dirname(os.path.dirname(b["OBJECT_FILE_DIR_normal"]))
+print("FILE_LISTS=%s/*.build/%s/*.build/Objects-normal/*/*.SwiftFileList"
+      % (os.path.dirname(os.path.dirname(config_dir)), os.path.basename(config_dir)))
+print("MODULE=%s" % (b.get("PRODUCT_MODULE_NAME") or apps[0]["target"]))
 print("TARGET=%s" % apps[0]["target"])
 print("CONFIG=%s" % b.get("CONFIGURATION", ""))
 print("PROJECT=%s" % b.get("PROJECT_FILE_PATH", ""))
@@ -689,20 +696,40 @@ xcodebuild_run() {
     fi
 }
 
-# Prints the app target's .swift files (inside the project folder) whose compile
-# command is in none of the build logs. InjectionNext can only recompile a file
-# it finds there, and a build only logs the files it actually compiled.
+# The Swift file lists the last build wrote for this configuration, one per
+# target and architecture (the app's, its frameworks', pods', Swift packages').
+all_file_lists() { compgen -G "$SWIFT_FILE_LISTS_GLOB" || true; }
+
+# The .swift files you can edit and hot reload: those of the app target and of
+# every framework embedded in the app, inside the project folder but not under
+# Pods/ (CocoaPods' read-only copies). Test targets and other schemes' targets
+# aren't embedded, so they're left out.
+own_swift_files() {
+    local list module
+    while IFS= read -r list; do
+        [[ -n "$list" ]] || continue
+        module="${list##*/}"; module="${module%.SwiftFileList}"
+        if [[ "$module" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$module.framework" ]]; then
+            sed -E 's/\\(.)/\1/g' "$list"
+        fi
+    done < <(all_file_lists) | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" | sort -u || true
+}
+
+# Prints those files whose compile command is in none of the build logs.
+# InjectionNext can only recompile a file it finds in a logged swift-frontend
+# command (as -primary-file, or listed in a whole-module command), and a build
+# only logs the files it actually compiled; ⌘R builds log none (no
+# EMIT_FRONTEND_COMMAND_LINES).
 files_missing_compile_commands() {
-    local file_list logged
-    file_list="$(compgen -G "$SWIFT_FILE_LIST_GLOB" | head -1 || true)"
-    [[ -n "$file_list" ]] || return 0
+    local files logged
+    files="$(own_swift_files)"
+    [[ -n "$files" ]] || return 0
     logged="$(for f in "$LOGS_DIR"/*.xcactivitylog; do
                   [[ -f "$f" ]] && gunzip -c "$f" 2>/dev/null
-              done | tr '\r' '\n' \
-                   | grep -aoE -- '-primary-file ([^ \\]|\\.)+' \
-                   | sed -E 's/^-primary-file //; s/\\(.)/\1/g' | sort -u || true)"
-    sed -E 's/\\(.)/\1/g' "$file_list" | grep -F "$PROJECT_DIR/" \
-        | grep -Fxv -f <(printf '%s\n' "$logged") || true
+              done | tr '\r' '\n' | grep -a 'swift-frontend -frontend' \
+                   | grep -aoE '([^ \\]|\\.)+\.swift( |$)' \
+                   | sed -E 's/ $//; s/\\(.)/\1/g' | sort -u || true)"
+    grep -Fxv -f <(printf '%s\n' "$logged") <<<"$files" || true
 }
 
 # Builds the app. Returns non-zero (instead of exiting) when the build fails, so
@@ -718,7 +745,10 @@ build_app() {
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
         missing="$(files_missing_compile_commands)"
-        [[ -z "$missing" ]] || err "Still no compile command for: $(tr '\n' ' ' <<<"$missing")"
+        if [[ -n "$missing" ]]; then
+            count="$(wc -l <<<"$missing" | tr -d ' ')"
+            err "Still no compile command for $count file(s), e.g. $(head -3 <<<"$missing" | sed 's#.*/##' | paste -sd, - | sed 's/,/, /g'). Saving one rebuilds and relaunches once."
+        fi
     fi
 }
 
@@ -744,7 +774,8 @@ PRIME_DIR="$CACHE_DIR/prime/$$"
 # because it isn't in the last build (a new or renamed file); watch_app then
 # rebuilds and relaunches. Outside PRIME_DIR, so InjectionNext doesn't watch it.
 NEW_FILES="$CACHE_DIR/prime/$$.new-files"
-NOT_IN_TARGET=""    # files a rebuild didn't add to the app target, one per line; cleared by r
+NOT_IN_TARGET=""    # files a rebuild didn't compile, one per line; cleared by r
+REBUILT_FOR=""      # files already rebuilt for once because they had no compile command; cleared by r
 
 # The current launch's console output, unfiltered (log-filter.pl hides some lines).
 # diagnose_stop puts its end in the report when the app stops.
@@ -832,19 +863,23 @@ restart_app() {
     fi
 }
 
-# Is this file compiled into the app target? Answers from the last build's file
-# list (only a build updates it); yes when there's no list to check.
-in_app_target() {
-    local list
-    list="$(compgen -G "$SWIFT_FILE_LIST_GLOB" | head -1 || true)"
-    [[ -n "$list" ]] || return 0
-    sed -E 's/\\(.)/\1/g' "$list" | grep -Fxq -- "$1"
+# Is this file compiled by the last build (into the app or any target it builds)?
+# Answers from the targets' file lists (only a build updates them); yes when
+# there's no list to check.
+in_build() {
+    local lists list
+    lists="$(all_file_lists)"
+    [[ -n "$lists" ]] || return 0
+    # grep reads to the end (no -q): with pipefail, an early exit would make the
+    # next sed fail on the closed pipe and turn a match into "no".
+    while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
 }
 
-# A saved .swift file that isn't in the last build (a new or renamed file) can't
-# be injected: InjectionNext has no compile command for it. log-filter.pl lists
-# such files in NEW_FILES; rebuild and relaunch once for them. A file the rebuild
-# doesn't add to the app target (a test file, a file not ticked for the target)
+# A saved .swift file InjectionNext has no compile command for can't be injected:
+# a new or renamed file, or a file of a framework whose last build was ⌘R's.
+# log-filter.pl lists such files in NEW_FILES; rebuild and relaunch once for
+# them, which logs their command. A file the rebuild doesn't compile (a test
+# file, a file in no target), or one still without a command after a rebuild,
 # only gets a message from then on, until you press r.
 restart_for_new_files() {
     [[ -s "$NEW_FILES" ]] || return 0
@@ -858,19 +893,22 @@ restart_for_new_files() {
         if [[ "$f" != "$PROJECT_DIR/"* ]]; then
             err "$name isn't in the last build (it's outside the project folder). Press r to rebuild, then save again."
         elif grep -Fxq -- "$f" <<<"$NOT_IN_TARGET"; then
-            err "$name isn't part of target $TARGET_NAME, so it can't be hot reloaded. If you just added it to the target, press r."
+            err "$name isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If you just added it to a target, press r."
+        elif grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
+            err "$name still has no compile command InjectionNext can use after a rebuild, so it can't be hot reloaded. Press r to rebuild and relaunch with the change."
         else
             restart+="$f"$'\n'
         fi
     done <<<"$files"
     [[ -n "$restart" ]] || return 0
-    log "New or renamed file: $(sed '/^$/d; s#.*/##' <<<"$restart" | paste -sd, - | sed 's/,/, /g'). Rebuilding and restarting…"
+    log "No compile command yet for $(sed '/^$/d; s#.*/##' <<<"$restart" | paste -sd, - | sed 's/,/, /g') (new or renamed, or last built by ⌘R). Rebuilding and restarting…"
+    REBUILT_FOR+="$restart"
     restart_app || return 0
     while IFS= read -r f; do
         [[ -n "$f" ]] || continue
-        if ! in_app_target "$f"; then
+        if ! in_build "$f"; then
             NOT_IN_TARGET+="$f"$'\n'
-            err "$(basename "$f") isn't part of target $TARGET_NAME, so it can't be hot reloaded. If it should be, add it to the target in Xcode, then press r."
+            err "$(basename "$f") isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If it should be, add it to a target in Xcode, then press r."
         fi
     done <<<"$restart"
 }
@@ -1194,7 +1232,7 @@ watch_app() {
             key=""
             IFS= read -rsn1 -t 1 key || true
             case "$key" in
-                r|R) log "Restarting…"; NOT_IN_TARGET=""; restart_app || true ;;
+                r|R) log "Restarting…"; NOT_IN_TARGET=""; REBUILT_FOR=""; restart_app || true ;;
                 q|Q) quit ;;
             esac
         else

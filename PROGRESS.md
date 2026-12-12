@@ -31,7 +31,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Build configuration taken from the scheme | ✅ Tested with per-environment schemes and configurations (no `Debug`), a plain Debug/Release project and a workspace (D22) |
 | Launch crash `Symbol not found` when ⌘R works (D24) | ✅ Gone on the affected app with 1.2.3 (`-no_deduplicate`); the next stop there was `Library not loaded` |
 | Launch stop `Library not loaded` when ⌘R works (D24) | ✅ Tested on a ShopRx copy with a pod not embedded (1.2.4); ⏳ to be confirmed on the affected app |
-| Version | **1.2.4** (`hotreload-ios --version`; D19) |
+| Saving a file of one of the app's frameworks (D25) | ✅ Start-up check covers embedded frameworks; `Could not locate command` rebuilds once. ⏳ To be confirmed on the affected app |
+| Version | **1.2.5** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -506,6 +507,31 @@ Tested on a copy of ShopRx (`~/hotreload-selftest-regress`) and a new simulator 
 | `bash -n` | ✅ |
 
 Not tested: the affected app with 1.2.4.
+
+## 2026-12-12: Framework files get compile commands; rebuild once when InjectionNext finds none (1.2.5, D25)
+- **Problem.** On the affected app (now launching with 1.2.4), saving a file that belongs to one of its frameworks printed `⚠️ Could not locate command for …` and didn't inject; `r` showed the change.
+- **Cause.** InjectionNext searches every build log for the file's compile command, whatever its target. Commands are only logged for files a hotreload-ios build compiled, and the start-up check made sure of that only for the app target. Also found: on a Whole Module target the check counted no file as logged (it only looked for `-primary-file`), so it recompiled every file at each launch and listed them all as an error.
+- **Change.** The start-up check covers the app target and every framework embedded in the app (project folder, not `Pods/`), and counts files in whole-module commands. `Could not locate command` triggers the new-file rebuild and relaunch, once per file until `r`. `in_app_target` → `in_build` (any target), with a `pipefail` fix. Shorter "Still no compile command" message.
+- `DECISIONS.md` (D25), `HOT_RELOAD.md` (message table, new-files paragraph, build row, troubleshooting rows), `CLAUDE.md` updated.
+- Version 1.2.5 (fix; message wording changed, no option or variable).
+
+Tested on a copy of ShopRx (`~/hotreload-selftest-regress`) with framework targets A and B embedded in the app (sources in the project folder), and a new simulator `hotreload-regress` (iPhone 17 Pro, iOS 27.2); copy, its DerivedData and the simulator deleted afterwards. "⌘R-style" = `xcodebuild` without hotreload-ios's settings. log-filter.pl tested offline with the lines from the report.
+
+| Test | Result |
+|---|---|
+| App target Whole Module + `-O`, 1.2.4 start-up | ❌ `Recompiling 81 file(s)` and all 81 listed as `Still no compile command`, on every launch; edits still injected |
+| Same, 1.2.5 start-up | ✅ Whole-module command counted; only the 2 framework files recompiled after a ⌘R-style build |
+| Framework file edit after a ⌘R-style build, 1.2.4 / 1.2.5 | ✅ / ✅ (`Injected FrameworkA.swift` 6.4s / 0.2s); the reported failure didn't reproduce here (D25) |
+| Filter: `Logs dir not initialised` + `Could not locate command for <path with space>` twice | ✅ path written to `HR_NEW_FILES` once; without it, `❌ … Press r` |
+| Script: file handed over (1st time) / same file again / after `r` | ✅ `No compile command yet … Rebuilding and restarting…` / `still has no compile command … Press r` (no rebuild) / rebuilds again |
+| `in_build` before the `pipefail` fix | ❌ framework file reported "isn't compiled by scheme" (found by the test above); after: ✅ framework and app file in, unknown file out |
+| `own_swift_files` | ✅ 81 app + 2 framework files, none from `Pods/` |
+| New file, incremental app target | ✅ one rebuild, then `Injected HRNewThing.swift` |
+| New file, Whole Module app target | Rebuild once, then `still has no compile command … Press r` (InjectionNext can't inject a new file there; without the guard every save would rebuild again — not run with 1.2.4) |
+| Regression: `struct` and `final class` edits, `r` | ✅ |
+| `bash -n`, `perl -c` | ✅ |
+
+Not tested: the affected app with 1.2.5.
 
 ## Known limitations
 

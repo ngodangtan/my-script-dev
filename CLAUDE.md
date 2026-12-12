@@ -41,7 +41,7 @@ The pieces only make sense together:
   - Find the project, pick the scheme and simulator.
   - Take the build configuration from the scheme's Run action unless one was given, and refuse a name the app's project doesn't have (`load_build_settings`, D22). Never fall back to a hard-coded `Debug`: `xcodebuild` doesn't reject an unknown name, it builds the app with the project's default configuration.
   - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate`. Without `-no_deduplicate`, a function the linker merged into another (e.g. a protocol witness identical to its getter) can be bound by name and the app crashes at launch with `Symbol not found` (D24).
-  - Make sure every source file has a compile command in a build log (`files_missing_compile_commands`).
+  - Make sure every Swift file of the app target and of the frameworks embedded in the app (in the project folder, not `Pods/`) has a compile command in a build log, as `-primary-file` or in a whole-module command (`own_swift_files`, `files_missing_compile_commands`, D25). Target file lists come from `<intermediates>/*.build/<Config>-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList`.
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
     - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
@@ -61,7 +61,8 @@ The pieces only make sense together:
   - writes a throwaway "prime" file once the `Watching for source changes under` line appears, because InjectionLite ignores the first FS event after launch;
   - de-duplicates InjectionLite's retry of a failed compile;
   - matches `🔥 AutoReload:` lines before the generic `🔥 ` handler;
-  - resolves a bare file name (`[Foo.swift] Recompiling`) to a full path for the new-file restart.
+  - resolves a bare file name (`[Foo.swift] Recompiling`) to a full path for the new-file restart;
+  - hands `⚠️ Could not locate command for <path>` to the same restart (once per file), which the script does once per file until `r` (`REBUILT_FOR`, D25).
 
   Upstream log wording changes break this file first.
 - **`AutoReload.m` + `NetworkGuard.c`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
