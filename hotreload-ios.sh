@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.7"
+TOOL_VERSION="1.2.8"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -688,8 +688,9 @@ ensure_simulator() {
 # -interposable a reference to it can become a bind by name that dyld can't
 # resolve ("Symbol not found" at launch). Xcode passes it too for unoptimized
 # targets (LD_DONT_RUN_DEDUPLICATION); here it applies to every target.
+# $1 = scheme (default: the app's)
 xcodebuild_run() {
-    local args=("${CONTAINER_ARGS[@]}" -scheme "$SCHEME_NAME" -configuration "$CONFIG_NAME"
+    local args=("${CONTAINER_ARGS[@]}" -scheme "${1:-$SCHEME_NAME}" -configuration "$CONFIG_NAME"
                 -destination "id=$SIM_ID"
                 EMIT_FRONTEND_COMMAND_LINES=YES
                 SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO
@@ -701,13 +702,16 @@ xcodebuild_run() {
     fi
 }
 
-# The targets the newest build log names (`Target 'X'`, also in a build that had
+# The targets the app's last build log names (the newest log if the app wasn't
+# built in this session) (`Target 'X'`, also in a build that had
 # nothing to do): every target the scheme builds, implicit dependencies, other
 # projects of the workspace and Swift packages included (D27). Cached per log.
-BUILT_TARGETS="" BUILT_TARGETS_LOG=""
+BUILT_TARGETS="" BUILT_TARGETS_LOG="" APP_BUILD_LOG=""
 built_targets() {
-    local log
-    log="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
+    local log="$APP_BUILD_LOG"
+    if [[ -z "$log" || ! -f "$log" ]]; then
+        log="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
+    fi
     if [[ -n "$log" && "$log" != "$BUILT_TARGETS_LOG" ]]; then
         BUILT_TARGETS="$(gunzip -c "$log" 2>/dev/null | tr '\r' '\n' \
                          | grep -aoE "Target '[^']+'" | sed -E "s/^Target '//; s/'$//" | sort -u || true)"
@@ -816,19 +820,94 @@ warn_wmo_files() {
     err "${modules:-Some modules} still compile whole-module (SWIFT_OPTIMIZATION_LEVEL = -Owholemodule, or -wmo in OTHER_SWIFT_FLAGS), so their $(wc -l <<<"$WMO_FILES" | tr -d ' ') file(s) can't be hot reloaded. Choose another Optimization Level for that target's $CONFIG_NAME configuration."
 }
 
+# Frameworks embedded in the app that the app's scheme doesn't build (another
+# scheme of the workspace builds them, e.g. with Find Implicit Dependencies
+# off). Their compile commands only reach the build logs when that scheme is
+# built with the injection flags (D28). Prints "target<TAB>file list" lines.
+other_scheme_lists() {
+    local list target module
+    built_targets
+    while IFS= read -r list; do
+        [[ -n "$list" ]] || continue
+        target="${list%/Objects-normal/*}"; target="${target##*/}"
+        target="${target%.build}"; target="${target%-t}"
+        module="${list##*/}"; module="${module%.SwiftFileList}"
+        if [[ -d "$APP_PATH/Frameworks/$module.framework" ]] \
+           && ! grep -Fxq -- "$target" <<<"$BUILT_TARGETS" \
+           && [[ "$(sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" \
+                    | grep -Fvc "$PROJECT_DIR/Pods/" || true)" -gt 0 ]]; then
+            printf '%s\t%s\n' "$target" "$list"   # has files of yours (not only Pods/)
+        fi
+    done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
+}
+
+# The scheme that builds target $1: a shared or user scheme of a project in the
+# project folder (not Pods/) whose build action lists it, the one named like the
+# target first.
+scheme_for_target() {
+    local schemes
+    schemes="$(find "$PROJECT_DIR" -maxdepth 6 -path "$PROJECT_DIR/Pods" -prune -o \
+                    -name '*.xcscheme' -path '*.xcodeproj/*' -print 2>/dev/null \
+               | while IFS= read -r f; do
+                     if grep -Fq -- "BlueprintName = \"$1\"" "$f"; then printf '%s\n' "$f"; fi
+                 done || true)"
+    [[ -n "$schemes" ]] || return 0
+    if grep -q "/$1\.xcscheme$" <<<"$schemes"; then printf '%s\n' "$1"; return 0; fi
+    schemes="$(head -1 <<<"$schemes")"; schemes="${schemes##*/}"; printf '%s\n' "${schemes%.xcscheme}"
+}
+
+# The own files (project folder, not Pods/) of the other-scheme targets that are
+# the -primary-file of no logged command, as "target<TAB>file" lines.
+other_scheme_missing() {
+    local lines primary target list
+    lines="$(other_scheme_lists)"
+    [[ -n "$lines" ]] || return 0
+    primary="$(frontend_commands | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
+               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | sort -u || true)"
+    while IFS=$'\t' read -r target list; do
+        sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" \
+            | grep -Fxv -f <(printf '%s\n' "$primary") | sed "s/^/$target	/" || true
+    done <<<"$lines" | sort -u
+}
+
+# Builds, with the injection flags, the scheme of each target in $1
+# ("target<TAB>file" lines), after touching those files. Returns non-zero if a
+# target has no scheme or a build fails.
+build_other_schemes() {
+    local targets target scheme files f built="" status=0
+    targets="$(cut -f1 <<<"$1" | sort -u)"
+    while IFS= read -r target; do
+        [[ -n "$target" ]] || continue
+        files="$(awk -F'\t' -v t="$target" '$1 == t { print $2 }' <<<"$1")"
+        scheme="$(scheme_for_target "$target")"
+        if [[ -z "$scheme" ]]; then
+            err "$target is embedded in the app, but scheme $SCHEME_NAME doesn't build it and no scheme in the project folder does, so its files can't be hot reloaded. Add it to scheme $SCHEME_NAME's Build list (or turn on Find Implicit Dependencies)."
+            status=1; continue
+        fi
+        while IFS= read -r f; do if [[ -n "$f" ]]; then touch "$f"; fi; done <<<"$files"
+        if grep -Fxq -- "$scheme" <<<"$built"; then continue; fi
+        log "Building scheme $scheme ($CONFIG_NAME) so InjectionNext can find the compile commands of $target (scheme $SCHEME_NAME doesn't build it)"
+        xcodebuild_run "$scheme" || { status=1; continue; }
+        built+="$scheme"$'\n'
+    done <<<"$targets"
+    return "$status"
+}
+
 # Builds the app. Returns non-zero (instead of exiting) when the build fails, so
 # a restart can wait for you to fix the code.
 build_app() {
     log "Building $SCHEME_NAME ($CONFIG_NAME) with injection flags"
     xcodebuild_run || return 1
+    APP_BUILD_LOG="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
     built_targets   # here, not in a subshell, so the cache is kept
-    local missing count
+    local missing count f
     check_compile_commands; missing="$MISSING_FILES"
     if [[ -n "$missing" ]]; then
         count="$(wc -l <<<"$missing" | tr -d ' ')"
         log "Recompiling $count file(s) so InjectionNext can find their compile commands"
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
+        APP_BUILD_LOG="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
         built_targets
         check_compile_commands; missing="$MISSING_FILES"
         if [[ -n "$missing" ]]; then
@@ -837,6 +916,10 @@ build_app() {
         fi
     fi
     warn_wmo_files
+    missing="$(other_scheme_missing)"
+    if [[ -n "$missing" ]]; then
+        build_other_schemes "$missing" || true
+    fi
 }
 
 install_app() {
@@ -962,6 +1045,36 @@ in_build() {
     while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
 }
 
+# Waits (up to 15 s) until a build log has a command with $1 as -primary-file:
+# xcodebuild can exit before Xcode has written the build's log.
+wait_for_command() {
+    local escaped="${1// /\\ }" i
+    for ((i = 0; i < 30; i++)); do
+        if [[ "$(frontend_commands | grep -aFc -- "-primary-file $escaped " || true)" -gt 0 ]]; then return 0; fi
+        sleep 0.5
+    done
+}
+
+# Writes $1's own content back into it, so InjectionNext sees a change and tries
+# again: it doesn't react to `touch` (a metadata-only file event).
+resave() {
+    local tmp
+    tmp="$(mktemp "$CACHE_DIR/prime/resave.XXXXXX")" || return 0
+    if cp "$1" "$tmp"; then cat "$tmp" > "$1"; fi
+    rm -f "$tmp"
+}
+
+# The target (of another scheme, see other_scheme_lists) whose file list has $1.
+other_scheme_target() {
+    local target list
+    while IFS=$'\t' read -r target list; do
+        [[ -n "$list" ]] || continue
+        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$1" >/dev/null; then
+            printf '%s\n' "$target"; return 0
+        fi
+    done < <(other_scheme_lists)
+}
+
 # A saved .swift file InjectionNext has no compile command for can't be injected:
 # a new or renamed file, or a file of a framework whose last build was ⌘R's.
 # log-filter.pl lists such files in NEW_FILES; rebuild and relaunch once for
@@ -979,6 +1092,14 @@ restart_for_new_files() {
         name="$(basename "$f")"
         if [[ "$f" != "$PROJECT_DIR/"* ]]; then
             err "$name isn't in the last build (it's outside the project folder). Press r to rebuild, then save again."
+        elif [[ -n "$(other_scheme_target "$f")" ]] && ! grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
+            # A framework another scheme builds: build that scheme (no restart),
+            # then touch the file so InjectionNext tries again (D28)
+            REBUILT_FOR+="$f"$'\n'
+            if build_other_schemes "$(other_scheme_target "$f")	$f"; then
+                wait_for_command "$f"
+                resave "$f"
+            fi
         elif grep -Fxq -- "$f" <<<"$NOT_IN_TARGET"; then
             err "$name isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If you just added it to a target, press r."
         elif grep -Fxq -- "$f" <<<"$WMO_FILES"; then

@@ -507,3 +507,19 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Targets from `-showBuildSettings -json`**: it lists only the scheme's explicit build entries (the app), not implicit dependencies or packages.
   - **Every `.SwiftFileList` in DerivedData**: it includes test targets and targets of other schemes, which this build doesn't compile; their files would be touched and reported as missing on every launch.
 - **Consequences.** After a ⌘R build, the first run recompiles the files of these targets too (e.g. `Recompiling 84 file(s)` instead of 81 in the test). A file outside the project folder (a package or project next to it) still isn't watched by InjectionNext at all.
+
+## D28. Build the other scheme of a framework the app's scheme doesn't build
+**Date:** 2026-12-12 (1.2.8)
+- **Context.** With 1.2.7, on the affected app, changing a file of a framework that another scheme of the workspace builds ("a file in another target scheme") still rebuilt and relaunched the app instead of injecting.
+- **Reproduced** in the ShopRx project itself: a framework target `ShopKit` with its own shared scheme, linked and embedded by the app, and the app scheme with Find Implicit Dependencies off, so the app's build never compiles `ShopKit`; `ShopKit` is built by its own scheme (⌘B in Xcode, no logged commands). Clean state (build logs and InjectionNext's command cache deleted). 1.2.7: the first save gave `Valid object path not found`, a rebuild and relaunch of the app (which doesn't compile `ShopKit`), then `isn't compiled by scheme ShopRx-SIT`; the change never arrived.
+  - Not reproduced (these inject with 1.2.7): the same target when the app's scheme builds it (implicit dependency on), a framework from another project of the workspace, a local Swift package.
+- **Decision.**
+  - `built_targets` reads the target names from the app's own build log (`APP_BUILD_LOG`), not just the newest log, since other builds now follow it.
+  - `other_scheme_lists`: targets whose framework is embedded in the app (`<App>.app/Frameworks/<Module>.framework`), that the app's build log doesn't name, and that have files in the project folder outside `Pods/`. `scheme_for_target` finds a scheme (shared or user, in a project in the project folder, not `Pods/`) whose build action lists the target, preferring the one named like it.
+  - At start-up (`build_app`), when such a target's files have no `-primary-file` command, the script touches them and builds that scheme with the same configuration and injection flags (`▸ Building scheme X … so InjectionNext can find the compile commands of T`).
+  - On a save InjectionNext can't find (`Could not locate command`): if the file belongs to such a target, the script builds its scheme instead of restarting the app, waits until a log has the file's command (`wait_for_command`; xcodebuild can exit before Xcode writes the log), then writes the file's own content back (`resave`) so InjectionNext tries again. `touch` isn't enough: a metadata-only change doesn't trigger InjectionNext.
+- **Rejected.**
+  - **Restarting the app** (the D25 fallback): the app's scheme doesn't compile the file, so neither the rebuild nor InjectionNext gets anything.
+  - **`xcodebuild -project … -target T`**: a build outside the workspace gets its own DerivedData (and logs), where InjectionNext doesn't look.
+  - **Adding the target to the app's scheme**: hotreload-ios never modifies the project (D1).
+- **Consequences.** A target with no scheme gets a message (add it to the app scheme's Build list or turn on Find Implicit Dependencies). A brand-new file in such a target needs one build of that scheme first (⌘B in Xcode, then `r`), as its file list only changes when that scheme builds.

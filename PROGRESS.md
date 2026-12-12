@@ -33,8 +33,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Launch stop `Library not loaded` when ⌘R works (D24) | ✅ Tested on a ShopRx copy with a pod not embedded (1.2.4); ⏳ to be confirmed on the affected app |
 | Saving a file of one of the app's frameworks (D25) | ✅ Start-up check covers embedded frameworks; `Could not locate command` rebuilds once |
 | Framework compiled with Whole Module hot reloads (D26) | ✅ Tested on a ShopRx copy with a 151-file Whole Module framework (1.2.6) |
-| Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7); ⏳ to be confirmed on the affected app |
-| Version | **1.2.7** (`hotreload-ios --version`; D19) |
+| Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7) |
+| Files of a framework another scheme builds hot reload (D28) | ✅ Tested in the ShopRx project (1.2.8); ⏳ to be confirmed on the affected app |
+| Version | **1.2.8** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -571,6 +572,24 @@ Not tested: the affected app with 1.2.5.
 | `bash -n`, `perl -c` | | ✅ |
 
 - Test copy, its DerivedData, the simulator and the test's InjectionNext cache file deleted afterwards.
+
+## 2026-12-12: Build the scheme of a framework the app's scheme doesn't build (1.2.8, D28)
+- **Report:** on the affected app with 1.2.7, changing a file of a framework in "another target scheme" of the workspace still rebuilt the app instead of injecting.
+- **Reproduced in the ShopRx project** (edited directly, with the user's permission; backup taken first): framework target `ShopKit` with its own shared scheme, linked and embedded by the app; app scheme `ShopRx-SIT` with Find Implicit Dependencies off; `ShopKit` built by its own scheme, app built ⌘R-style; build logs and InjectionNext's cache (`/tmp/InjectionNext_ShopRx_iOS_Simulator_builds.plist`) deleted first.
+- **Change:** see D28 (`other_scheme_lists`, `scheme_for_target`, `build_other_schemes`, `wait_for_command`, `resave`; `built_targets` reads the app's own build log).
+- Version 1.2.8 (fix; no command, option, variable or key changed).
+
+| Test | 1.2.7 | 1.2.8 |
+|---|---|---|
+| `ShopKit` built by the app scheme (implicit dependency on): save both files twice | ✅ injected | |
+| `ShopKit` only built by its own scheme, clean state: start-up | nothing for `ShopKit` | ✅ `▸ Building scheme ShopKit (Debug-SIT) so InjectionNext can find the compile commands of ShopKit` |
+| Same, save `ShopKitFormatter.swift` / `ShopKitTheme.swift`, twice each | ❌ `Valid object path not found`, app rebuilt and relaunched, then `isn't compiled by scheme ShopRx-SIT` | ✅ all 4 injected (first save 1.6s) |
+| Save path: logs deleted after start-up, then save `ShopKitTheme.swift` | | ✅ `Could not locate` → scheme `ShopKit` built → injected (1.1s), no app restart |
+| Helpers offline: `other_scheme_lists` (only `ShopKit`, no pods), `scheme_for_target`, owner lookup | | ✅ |
+| Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ |
+| `bash -n`, `perl -c` | | ✅ |
+
+- Bugs found while testing and fixed before the commit: the retry used `touch` (InjectionNext ignores metadata-only changes); two loops reused the caller's `f` variable, which emptied the saved file's path.
 
 ## Known limitations
 
