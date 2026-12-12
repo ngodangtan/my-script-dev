@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.8"
+TOOL_VERSION="1.2.9"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -694,6 +694,7 @@ xcodebuild_run() {
                 -destination "id=$SIM_ID"
                 EMIT_FRONTEND_COMMAND_LINES=YES
                 SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO
+                COMPILATION_CACHE_ENABLE_CACHING=NO
                 'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate')
     if command -v xcbeautify >/dev/null; then
         xcodebuild "${args[@]}" build | xcbeautify --quieter
@@ -820,25 +821,50 @@ warn_wmo_files() {
     err "${modules:-Some modules} still compile whole-module (SWIFT_OPTIMIZATION_LEVEL = -Owholemodule, or -wmo in OTHER_SWIFT_FLAGS), so their $(wc -l <<<"$WMO_FILES" | tr -d ' ') file(s) can't be hot reloaded. Choose another Optimization Level for that target's $CONFIG_NAME configuration."
 }
 
-# Frameworks embedded in the app that the app's scheme doesn't build (another
-# scheme of the workspace builds them, e.g. with Find Implicit Dependencies
-# off). Their compile commands only reach the build logs when that scheme is
-# built with the injection flags (D28). Prints "target<TAB>file list" lines.
+# Frameworks the app uses (embedded in it, or imported: a static framework or
+# library is linked in, not embedded) that the app's scheme doesn't build
+# (another scheme of the workspace builds them, e.g. with Find Implicit
+# Dependencies off). Their compile commands only reach the build logs when that
+# scheme is built with the injection flags (D28, D29). Prints "target<TAB>file
+# list" lines.
 other_scheme_lists() {
-    local list target module
+    local list target module imports cand="" picked="" added=1
     built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
         target="${list%/Objects-normal/*}"; target="${target##*/}"
         target="${target%.build}"; target="${target%-t}"
         module="${list##*/}"; module="${module%.SwiftFileList}"
-        if [[ -d "$APP_PATH/Frameworks/$module.framework" ]] \
-           && ! grep -Fxq -- "$target" <<<"$BUILT_TARGETS" \
+        if ! grep -Fxq -- "$target" <<<"$BUILT_TARGETS" \
            && [[ "$(sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" \
                     | grep -Fvc "$PROJECT_DIR/Pods/" || true)" -gt 0 ]]; then
-            printf '%s\t%s\n' "$target" "$list"   # has files of yours (not only Pods/)
+            cand+="$target	$module	$list"$'\n'   # has files of yours (not only Pods/)
         fi
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
+    [[ -n "$cand" ]] || return 0
+    # Used by the app: embedded in it, or imported by a file the build compiles or by
+    # another such target (a static framework or library is linked in, not embedded)
+    imports="$(own_swift_files | swift_imports)"
+    while [[ "$added" == 1 ]]; do
+        added=0
+        while IFS=$'\t' read -r target module list; do
+            [[ -n "$list" ]] || continue
+            if grep -Fxq -- "$list" <<<"$picked"; then continue; fi
+            if [[ -d "$APP_PATH/Frameworks/$module.framework" ]] || grep -Fxq -- "$module" <<<"$imports"; then
+                picked+="$list"$'\n'; added=1
+                printf '%s\t%s\n' "$target" "$list"
+                imports+=$'\n'"$(sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" | swift_imports)"
+            fi
+        done <<<"$cand"
+    done
+}
+# Module names the Swift files listed on stdin import
+swift_imports() {
+    local files; files="$(cat)"
+    [[ -n "$files" ]] || return 0
+    tr '\n' '\0' <<<"$files" | xargs -0 perl -ne \
+        'print "$1\n" if /^\s*(?:@\w+(?:\([^)]*\))?\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z_]\w*)/' \
+        2>/dev/null | sort -u || true
 }
 
 # The scheme that builds target $1: a shared or user scheme of a project in the
@@ -881,7 +907,7 @@ build_other_schemes() {
         files="$(awk -F'\t' -v t="$target" '$1 == t { print $2 }' <<<"$1")"
         scheme="$(scheme_for_target "$target")"
         if [[ -z "$scheme" ]]; then
-            err "$target is embedded in the app, but scheme $SCHEME_NAME doesn't build it and no scheme in the project folder does, so its files can't be hot reloaded. Add it to scheme $SCHEME_NAME's Build list (or turn on Find Implicit Dependencies)."
+            err "$target is used by the app, but scheme $SCHEME_NAME doesn't build it and no scheme in the project folder does, so its files can't be hot reloaded. Add it to scheme $SCHEME_NAME's Build list (or turn on Find Implicit Dependencies)."
             status=1; continue
         fi
         while IFS= read -r f; do if [[ -n "$f" ]]; then touch "$f"; fi; done <<<"$files"

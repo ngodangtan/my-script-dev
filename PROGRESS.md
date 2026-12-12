@@ -35,7 +35,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Framework compiled with Whole Module hot reloads (D26) | ✅ Tested on a ShopRx copy with a 151-file Whole Module framework (1.2.6) |
 | Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7) |
 | Files of a framework another scheme builds hot reload (D28) | ✅ Tested in the ShopRx project (1.2.8); ⏳ to be confirmed on the affected app |
-| Version | **1.2.8** (`hotreload-ios --version`; D19) |
+| Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
+| Version | **1.2.9** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -590,6 +591,20 @@ Not tested: the affected app with 1.2.5.
 | `bash -n`, `perl -c` | | ✅ |
 
 - Bugs found while testing and fixed before the commit: the retry used `touch` (InjectionNext ignores metadata-only changes); two loops reused the caller's `f` variable, which emptied the saved file's path.
+
+## 2026-12-12: Static frameworks and compilation caching in another scheme (1.2.9, D29)
+- **Report:** on the affected app with 1.2.8, saving a file of a framework in another scheme of the workspace still rebuilt the app instead of injecting.
+- **Reproduced in the ShopRx project** (same setup as 1.2.8: `ShopKit` with its own scheme, app scheme with Find Implicit Dependencies off; `Pods-ShopRx`, `ShopKit` and the app built ⌘R-style from an empty build folder; InjectionNext's cache deleted), changing one build setting of `ShopKit` at a time.
+- **Change:** see D29 (`other_scheme_lists` also takes frameworks the app imports, via `swift_imports`; `COMPILATION_CACHE_ENABLE_CACHING=NO` on every build).
+- Version 1.2.9 (fix; no command, option, variable or key changed).
+
+| `ShopKit` variant, save `ShopKitTheme.swift` twice | 1.2.8 | 1.2.9 |
+|---|---|---|
+| Static framework (`MACH_O_TYPE = staticlib`, not embedded) | ❌ app rebuilt and relaunched, then `isn't compiled by scheme ShopRx-SIT` | ✅ `▸ Building scheme ShopKit` at start-up; injected 1.3s, 0.3s |
+| Compilation caching on (`COMPILATION_CACHE_ENABLE_CACHING = YES`) | ❌ scheme built at start-up and on the save, still `Could not locate command` | ✅ injected 0.8s, 0.3s |
+| Embedded dynamic framework (the 1.2.8 case) | ✅ | ✅ injected 0.4s, 0.3s |
+| Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ (`Review.swift` 0.5s, `HomeViewModel.swift` 1.7s, `r`, `launch`) |
+| `bash -n`, `perl -c` | | ✅ |
 
 ## Known limitations
 

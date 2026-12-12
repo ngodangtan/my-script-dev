@@ -523,3 +523,18 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **`xcodebuild -project … -target T`**: a build outside the workspace gets its own DerivedData (and logs), where InjectionNext doesn't look.
   - **Adding the target to the app's scheme**: hotreload-ios never modifies the project (D1).
 - **Consequences.** A target with no scheme gets a message (add it to the app scheme's Build list or turn on Find Implicit Dependencies). A brand-new file in such a target needs one build of that scheme first (⌘B in Xcode, then `r`), as its file list only changes when that scheme builds.
+
+## D29. A framework the app imports counts too, and builds don't use compilation caching
+**Date:** 2026-12-12 (1.2.9)
+- **Context.** With 1.2.8, on the affected app, saving a file of a framework built by another scheme of the workspace still rebuilt and relaunched the app.
+- **Reproduced** in the ShopRx project (setup of D28: `ShopKit` with its own scheme, app scheme with Find Implicit Dependencies off; clean state), with two variants of `ShopKit`:
+  - **Static framework** (`MACH_O_TYPE = staticlib`, linked into the app binary, not embedded). D28 only looked for `<App>.app/Frameworks/<Module>.framework`, so 1.2.8 didn't see the target: the first save rebuilt and relaunched the app, then `isn't compiled by scheme ShopRx-SIT`.
+  - **Compilation caching on** (`COMPILATION_CACHE_ENABLE_CACHING = YES` in the framework target). Its logged commands read the sources from the compilation cache (`-cache-compile-job`, `llvmcas://…`), with no `-primary-file <path>`, and InjectionNext skips `llvmcas://` lines. 1.2.8 built the `ShopKit` scheme at start-up and on the save, and InjectionNext still found no command.
+  - A third variant (product name different from the module name) doesn't build in Xcode either, so it isn't a case.
+- **Decision.**
+  - `other_scheme_lists` takes a target the app's build doesn't compile (and with files in the project folder outside `Pods/`) when the app uses it: its framework is embedded in the app, **or** its module is imported (`import`, `@testable import`, `@_implementationOnly import`, …) by a Swift file the app's build compiles or by another target taken this way (`swift_imports`). So static frameworks and libraries count, and so do frameworks that only another framework imports.
+  - Every build passes `COMPILATION_CACHE_ENABLE_CACHING=NO`, so each file's command names its source path.
+- **Rejected.**
+  - **Taking every target with no compile commands**: test targets and other apps would be built at every start-up.
+  - **Reading the app binary's symbols (`nm`) to see which modules are linked in**: slow on a big app, and Xcode 16+ debug builds put the app's code in `<App>.debug.dylib`; imports answer the same question from the sources.
+- **Consequences.** A module that's only reached through a bridging header or `dlopen` isn't found this way (Swift files only). Builds under hotreload-ios don't use Xcode's compilation cache, so a project that relies on it compiles more on the first build.
