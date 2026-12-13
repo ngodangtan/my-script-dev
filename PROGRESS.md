@@ -36,8 +36,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7) |
 | Files of a framework another scheme builds hot reload (D28) | ✅ Tested in the ShopRx project (1.2.8); ⏳ to be confirmed on the affected app |
 | Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
-| Each fallback for a file with no compile command says why and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.10) |
-| Version | **1.2.10** (`hotreload-ios --version`; D19) |
+| Each fallback for a file with no compile command gives the root cause and the fix, and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.11) |
+| Version | **1.2.11** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -618,6 +618,18 @@ Not tested: the affected app with 1.2.5.
 | Build logs deleted after start-up, save `HomeViewModel.swift` (app file) | ✅ `▸ No compile command yet … Rebuilding and restarting…`, then the block (`Next: rebuild scheme ShopRx-SIT and restart the app`); after the restart the next save injected |
 | Block offline for an app file and a framework file | ✅ app file: `it's the app's own module`, `ShopRx-SIT builds it` (first run showed `Used by app: no` and another app scheme; fixed) |
 | Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | ✅ (`Review.swift` 0.7s, `HomeViewModel.swift` 2.1s) |
+| `bash -n`, `perl -c` | ✅ |
+
+## 2026-12-13: Name the root cause, not the facts (1.2.11, D30)
+- **Request:** the 1.2.10 block listed facts (target, scheme, log counts); it should say why.
+- **Change:** the terminal shows `Cause:` / `Fix:` / `Now:`; the facts moved to the report's `== Facts ==` section (D30, "Revised in 1.2.11"). `explain_no_command` also reads InjectionNext's `Setting derivedLog:` lines, to tell when it reads another DerivedData folder.
+- Version 1.2.11 (fix; no command, option, variable or key changed).
+
+| Test | Result |
+|---|---|
+| Offline, real ShopRx DerivedData with faked build logs, one case each: no target; usable command now; InjectionNext reads another DerivedData; compilation caching; whole-module; no scheme builds the framework; scheme builds it but left no command; app doesn't use the target; no build logs; app file with no command | ✅ each gives its own `Cause:` and `Fix:` |
+| Live, ShopRx (`ShopKit` static, its scheme removed, logs deleted after start-up): save `ShopKitTheme.swift` | ✅ `Cause: The app uses target ShopKit (imported by a file the app's build compiles), but scheme ShopRx-SIT doesn't build it and no scheme in the project folder does…` |
+| Same, save `HomeViewModel.swift` | ✅ `Cause: There are no build logs in …`, `Now: rebuild scheme ShopRx-SIT and restart the app`; the next save injected |
 | `bash -n`, `perl -c` | ✅ |
 
 ## Known limitations

@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.10"
+TOOL_VERSION="1.2.11"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -1106,7 +1106,8 @@ other_scheme_target() {
 # saves the details to the reports folder (D30). $2 = what the script does next.
 explain_no_command() {
     local f="$1" next="$2" esc="${1// /\\ }" lists="" list t m target="" module="" commands
-    local in_build="no" used="no" scheme="" primary named cached wmo logs report summary
+    local in_build="no" used="no" scheme="" primary usable named cached=0 wmo=0 logs report summary
+    local facts cause fix name inj_dirs
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
         if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$f" >/dev/null; then
@@ -1120,6 +1121,7 @@ explain_no_command() {
     commands="$(frontend_commands)"
     logs="$(compgen -G "$LOGS_DIR/*.xcactivitylog" | grep -c . || true)"
     primary="$(grep -aFc -- "-primary-file $esc " <<<"$commands" || true)"
+    usable="$(grep -aF -- "-primary-file $esc " <<<"$commands" | grep -avc 'llvmcas://' || true)"
     named="$(grep -aFc -- "$esc" <<<"$commands" || true)"
     if [[ -n "$module" ]]; then
         cached="$(grep -aF -- " -module-name $module " <<<"$commands" | grep -ac -- '-cache-compile-job' || true)"
@@ -1133,20 +1135,50 @@ explain_no_command() {
         else scheme="$(scheme_for_target "$target")"
         fi
     fi
-    summary="File:         $(short_path "$f")"
-    if [[ -n "$target" ]]; then
-        summary+=$'\n'"Target:       $target (module $module)"
-        summary+=$'\n'"App's build:  $([[ "$in_build" == yes ]] && echo "compiles $target" || echo "doesn't compile $target (scheme $SCHEME_NAME)")"
-        summary+=$'\n'"Used by app:  $used"
-        summary+=$'\n'"Own scheme:   ${scheme:-none found in the project folder}"
+    name="$(basename "$f")"
+    facts="File:         $(short_path "$f")"
+    facts+=$'\n'"Target:       ${target:-none} ${module:+(module $module)}"
+    facts+=$'\n'"App's build:  ${target:+$([[ "$in_build" == yes ]] && echo "compiles $target" || echo "doesn't compile $target")} (scheme $SCHEME_NAME)"
+    facts+=$'\n'"Used by app:  $used"
+    facts+=$'\n'"Own scheme:   ${scheme:-none found}"
+    facts+=$'\n'"Build logs:   ${logs:-0}; -primary-file commands for the file: ${primary:-0} (usable: ${usable:-0}), commands naming it: ${named:-0}, $module commands with caching: ${cached:-0}, whole-module: ${wmo:-0}"
+    # The folders InjectionNext reads build logs from, as it printed them
+    inj_dirs="$(tr -d '\r' 2>/dev/null < "${CONSOLE_LOG:-/dev/null}" | grep -aoE 'Setting derivedLog: .*' \
+                | sed -E 's/^Setting derivedLog: //; s#/[^/]*$##' | sort -u || true)"
+    if [[ -z "$target" ]]; then
+        cause="No target built in this DerivedData folder compiles $name: it isn't a member of any target, or its target was never built from this workspace (only from another project or DerivedData folder)."
+        fix="Check $name's Target Membership in Xcode. If it has one, build that target's scheme once from $CONTAINER (⌘B), then press r."
+    elif [[ "${usable:-0}" -gt 0 ]]; then
+        if [[ -n "$inj_dirs" ]] && ! grep -Fx -- "$LOGS_DIR" <<<"$inj_dirs" >/dev/null; then
+            cause="The build logs in $(short_path "$LOGS_DIR") have a usable command for $name, but InjectionNext reads the logs in $(short_path "$(head -1 <<<"$inj_dirs")")."
+            fix="Send the Details file: InjectionNext is looking in the wrong DerivedData folder."
+        else
+            cause="A build log has a usable command for $name now, but it wasn't there when you saved: the build that wrote it finished after the save."
+            fix="Save $name again."
+        fi
+    elif [[ "${cached:-0}" -gt 0 ]]; then
+        cause="Target $target was compiled with Compilation Caching, so its commands don't name the source files and InjectionNext can't use them. That build didn't come from hotreload-ios (e.g. ⌘R), which turns caching off."
+        fix="Press r to rebuild with hotreload-ios."
+    elif [[ "${wmo:-0}" -gt 0 ]]; then
+        cause="Target $target is compiled whole-module, so no command compiles $name on its own. hotreload-ios asks for single-file builds, but SWIFT_OPTIMIZATION_LEVEL = -Owholemodule (or -wmo in OTHER_SWIFT_FLAGS) in $target's $CONFIG_NAME configuration overrides that."
+        fix="Set $target's Optimization Level for $CONFIG_NAME to -Onone or -O (or remove -wmo), then press r."
+    elif [[ "$in_build" == no && "$used" == no ]]; then
+        cause="Scheme $SCHEME_NAME doesn't build target $target, and no Swift file the app's build compiles imports $module, so hotreload-ios doesn't build it either."
+        fix="If the app uses $target, add it to scheme $SCHEME_NAME's Build list (or turn on Find Implicit Dependencies), then press r."
+    elif [[ "$in_build" == no && -z "$scheme" ]]; then
+        cause="The app uses target $target ($used), but scheme $SCHEME_NAME doesn't build it and no scheme in the project folder does, so nothing compiles $name with hotreload-ios's flags."
+        fix="Add $target to scheme $SCHEME_NAME's Build list (Edit Scheme › Build), turn on Find Implicit Dependencies, or share a scheme for $target; then press r."
+    elif [[ "$in_build" == no ]]; then
+        cause="Scheme $SCHEME_NAME doesn't build target $target; scheme $scheme does, but no build log has a command for $name from it."
+        fix="Check that scheme $scheme builds $target in $CONFIG_NAME for the Simulator, and that $name is in $target. The Details file has $module's commands."
+    elif [[ "${logs:-0}" -eq 0 ]]; then
+        cause="There are no build logs in $(short_path "$LOGS_DIR") (deleted, or cleaned by Xcode), so InjectionNext has no compile commands at all."
+        fix="A rebuild writes them again (press r if it doesn't happen by itself)."
     else
-        summary+=$'\n'"Target:       none (no target's file list in DerivedData has this file: not in a target, or that target was never built here)"
+        cause="Scheme $SCHEME_NAME compiles target $target, but no build log has a command for $name: it is new or renamed since the last build, or it was last compiled by Xcode (⌘R doesn't log commands)."
+        fix="A rebuild with hotreload-ios fixes it (press r if it doesn't happen by itself)."
     fi
-    summary+=$'\n'"Build logs:   $logs; commands with -primary-file for it: ${primary:-0}, naming it: ${named:-0}"
-    if [[ -n "$module" ]]; then
-        summary+=", $module compiled with caching: ${cached:-0}, whole-module: ${wmo:-0}"
-    fi
-    summary+=$'\n'"Next:         $next"
+    summary="Cause:        $cause"$'\n'"Fix:          $fix"$'\n'"Now:          $next"
     mkdir -p "$REPORTS_DIR"
     report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-nocommand-$(basename "$f" .swift).txt"
     {
@@ -1161,6 +1193,10 @@ explain_no_command() {
         echo
         echo "== Summary =="
         echo "$summary"
+        echo
+        echo "== Facts =="
+        echo "$facts"
+        echo "InjectionNext reads logs in: ${inj_dirs:-(not printed yet)}"
         echo
         echo "== File lists that have the file =="
         echo "${lists:-(none)}"
