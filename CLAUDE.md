@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D23). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D31). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -40,11 +40,12 @@ The pieces only make sense together:
 - **`hotreload-ios.sh`** is the whole pipeline.
   - Find the project, pick the scheme and simulator.
   - Take the build configuration from the scheme's Run action unless one was given, and refuse a name the app's project doesn't have (`load_build_settings`, D22). Never fall back to a hard-coded `Debug`: `xcodebuild` doesn't reject an unknown name, it builds the app with the project's default configuration.
-  - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES` and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable`.
-  - Make sure every source file has a compile command in a build log (`files_missing_compile_commands`).
+  - Build with `xcodebuild`, passing `EMIT_FRONTEND_COMMAND_LINES=YES`, `SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO` (InjectionNext can only use a file's `-primary-file` command; a whole-module command has none, D26), `COMPILATION_CACHE_ENABLE_CACHING=NO` (a cached command names no source path, D29) and `OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate`. Without `-no_deduplicate`, a function the linker merged into another (e.g. a protocol witness identical to its getter) can be bound by name and the app crashes at launch with `Symbol not found` (D24).
+  - Make sure every Swift file of every target the build compiles (the app, its frameworks, other projects of the workspace, local Swift packages; in the project folder, not `Pods/`) is the `-primary-file` of a logged compile command (`own_swift_files`, `check_compile_commands`, D25–D27); modules still compiled whole-module (`-Owholemodule`) are named once instead (`warn_wmo_files`). A framework the app uses (embedded, or imported by a file the build compiles, so static frameworks count: `swift_imports`, D29) that the app's scheme doesn't build gets its own scheme built with the injection flags, at start-up and on a save InjectionNext can't find (`other_scheme_lists`, `scheme_for_target`, `build_other_schemes`, D28). Every fallback for a file with no command prints the root cause and its fix (`explain_no_command`: `Cause:` / `Fix:` / `Now:`, chosen from the file's target, whether the app's build compiles or uses it, its scheme and the matching commands) and saves the facts to `reports/*-nocommand-*.txt` (D30). xcodebuild keeps only the newest 6 build logs, so after every build `archive_commands` keeps each file's newest `-primary-file` command in `Logs/Build/hotreload-ios-commands.xcactivitylog` (dated 2000, so real logs come first); a save with no command for a file of a target the app's build compiles builds without restarting and resaves the file (D31). The targets are the `Target 'X'` names in the newest build log (`built_targets`); their file lists come from `<intermediates>/*.build/*-iphonesimulator/*.build/Objects-normal/*/*.SwiftFileList`, any configuration (a workspace project without the app's configuration builds as Release).
   - Launch with `xcrun simctl launch --console-pty`, setting `SIMCTL_CHILD_*` variables:
     - `DYLD_INSERT_LIBRARIES` = iOSInjection bundle binary + `AutoReload.dylib`
     - `INJECTION_DIRECTORIES` = project, DerivedData and the prime folder
+    - `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` = the folders the frameworks were built in (`built_products_dirs`: build products folder, each pod's subfolder, `PackageFrameworks`), as ⌘R does, so a framework that isn't embedded (or is embedded older) still loads (D24)
     - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
     - the network-guard variables
   - The app's console is piped through `tee` (unfiltered copy in `prime/<pid>.console.log`) into `log-filter.pl`.
@@ -60,7 +61,8 @@ The pieces only make sense together:
   - writes a throwaway "prime" file once the `Watching for source changes under` line appears, because InjectionLite ignores the first FS event after launch;
   - de-duplicates InjectionLite's retry of a failed compile;
   - matches `🔥 AutoReload:` lines before the generic `🔥 ` handler;
-  - resolves a bare file name (`[Foo.swift] Recompiling`) to a full path for the new-file restart.
+  - resolves a bare file name (`[Foo.swift] Recompiling`) to a full path for the new-file restart;
+  - hands `⚠️ Could not locate command for <path>` to the same restart (once per file), which the script does once per file until `r` (`REBUILT_FOR`, D25).
 
   Upstream log wording changes break this file first.
 - **`AutoReload.m` + `NetworkGuard.c`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
