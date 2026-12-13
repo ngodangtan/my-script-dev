@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D31). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D32). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -17,7 +17,8 @@ hotreload-ios                     # in an iOS project folder: build, launch, str
 hotreload-ios launch              # relaunch last build without rebuilding
 hotreload-ios -v                  # also show InjectionNext's raw lines (useful when changing log-filter.pl)
 hotreload-ios uninstall [--all] [-y]
-hotreload-ios --version           # tool version, InjectionNext release, git commit
+hotreload-ios version             # version line + installed copy, branch, and whether origin has a newer one (fetches, never pulls)
+hotreload-ios --version           # only the version line: tool version, InjectionNext release, git commit
 
 bash -n hotreload-ios.sh          # syntax checks
 perl -c log-filter.pl

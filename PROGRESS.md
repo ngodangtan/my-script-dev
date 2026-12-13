@@ -38,7 +38,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
 | Each fallback for a file with no compile command gives the root cause and the fix, and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.11) |
 | Files keep their compile command after xcodebuild prunes old logs; a missing one is built and injected without a restart (D31) | ✅ Tested in the ShopRx project (1.2.12); ⏳ to be confirmed on the affected app |
-| Version | **1.2.12** (`hotreload-ios --version`; D19) |
+| `hotreload-ios version` says which copy runs and whether GitHub has a newer version (D32) | ✅ Tested in a throwaway clone (1.3.0) |
+| Version | **1.3.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -648,6 +649,26 @@ Not tested: the affected app with 1.2.5.
 | All build logs deleted while running, save `HomeViewModel.swift`, then `ShopKitTheme.swift` | | ✅ `Building ShopRx-SIT without restarting…`, then injected (2.8s, 0.3s); no restart |
 | Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ (`Review.swift` 0.6s, `HomeViewModel.swift` 1.7s) |
 | `bash -n`, `perl -c` | | ✅ |
+
+## 2026-12-13: `version` checks GitHub for a newer version (1.3.0, D32)
+
+- **Request:** a command to check the current version, after several rounds where the other Mac ran an older version than expected.
+- **Change:** `hotreload-ios version` prints the version line, the installed command and its symlink target, the running copy, the branch (tracked branch, uncommitted changes), and how the clone compares with `origin` after a time-limited fetch. `-V` / `--version` print only the version line, as before.
+- **Tests** (`bash -n` passes; a throwaway clone of the GitHub repository with the new script copied in, deleted afterwards):
+
+| State of the clone | `Updates:` line |
+|---|---|
+| Same commit as `origin/<branch>` | ✅ `✓ up to date with origin/fix-launch-symbol-not-found (1.2.12)` |
+| 2 commits behind | ✅ `⬆️ origin/… has 1.2.12 (2 newer commit(s)). Update with: git -C <clone> pull` |
+| 1 commit ahead | ✅ `1 commit(s) here aren't on origin/… yet (1.2.12 there)` |
+| Diverged (1 here, 2 there) | ✅ `⚠️ this clone and origin/… have both changed …` |
+| Branch only in the clone | ✅ `branch local-only isn't on origin (not pushed)` |
+| `origin` unreachable, branch fetched earlier | ✅ `Network: ⚠️ couldn't reach origin …; comparing with the copy … fetched earlier`, then the comparison |
+| `origin` unreachable, branch never fetched | ✅ `⚠️ couldn't reach origin (no network or no access)` |
+| On `main` | ✅ `✓ up to date with origin/main (1.2.0)`, no extra `main:` line |
+| A copy that isn't a git clone | ✅ `can't check: … isn't a git clone` |
+| This repo (other branch) | ✅ extra line `main: origin/main has 1.2.0` |
+| `--version`, `-V` | ✅ one line, no network |
 
 ## Known limitations
 

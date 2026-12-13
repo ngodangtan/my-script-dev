@@ -41,7 +41,7 @@ same terminal.
 When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`. Whenever the app stops on its own, the command says why (crash signal and the line it crashed on, `exit()`, killed, or a launch that failed) and saves a full report under `~/Library/Caches/InjectionNext-cli/reports/`.
 
 Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME` (default: the one the scheme runs with), `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
-`hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem.
+`hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem. `hotreload-ios version` also says where the command is installed and whether GitHub has a newer version (and the `git pull` to get it).
 Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
 With several app schemes it asks which one (pod, test and framework schemes are hidden); to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 

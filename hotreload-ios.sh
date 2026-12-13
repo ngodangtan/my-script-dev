@@ -6,7 +6,8 @@
 #   hotreload-ios launch                 relaunch the last build (no rebuild)
 #   hotreload-ios setup                  only download InjectionNext + build the helper
 #   hotreload-ios uninstall [--all]      remove the command and downloads (--all: this folder too)
-#   hotreload-ios --version              this tool's version and the InjectionNext release it uses
+#   hotreload-ios version                this tool's version, where it is installed, and whether GitHub has a newer one
+#   hotreload-ios --version              only the version line
 #   hotreload-ios --help                 all options
 #
 # While it runs:  r = restart (rebuild changed files + relaunch)   q = quit
@@ -40,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.12"
+TOOL_VERSION="1.3.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -60,7 +61,8 @@ Commands:
   uninstall remove the hotreload-ios command and the InjectionNext download
             (asks first; stops hotreload-ios running in other terminals;
              --all also deletes the tool folder, -y skips the question)
-  version   print this tool's version and the InjectionNext release it uses
+  version   print this tool's version, where it is installed, and whether the
+            GitHub repository it was cloned from has a newer one
 
 Options:
   -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
@@ -70,7 +72,7 @@ Options:
   -v, --verbose             also show InjectionNext's raw log lines
       --all                 with uninstall: also delete the tool folder
   -y, --yes                 with uninstall: don't ask for confirmation
-  -V, --version             same as the version command
+  -V, --version             only print the version line (no update check)
   -h, --help                show this help
 
 While it runs:  r = restart app (rebuild changed files)   q = quit
@@ -108,7 +110,7 @@ ARG_ALL=0 ARG_YES=0 ARG_VERBOSE=""
 while (( $# )); do
     case "$1" in
         run|launch|setup|uninstall|version) COMMAND="$1" ;;
-        -V|--version)       COMMAND="version" ;;
+        -V|--version)       COMMAND="version-line" ;;
         -p|--project)       ARG_PROJECT="${2:?--project needs a path}"; shift ;;
         -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
         --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
@@ -1858,13 +1860,117 @@ prepare_project() {
     [[ "$AUTO_RESTART_ON" == 0 || "$AUTO_RESTART_ON" == [nN]* || "$AUTO_RESTART_ON" == false ]] && AUTO_RESTART_ON="" || AUTO_RESTART_ON=1
 }
 
+# MARK: - Version
+
+version_line() {
+    local commit
+    commit="$(git -C "$TOOL_DIR" describe --always --dirty 2>/dev/null || true)"
+    printf 'hotreload-ios %s (InjectionNext %s%s)\n' "$TOOL_VERSION" "$INJECTION_VERSION" "${commit:+, commit $commit}"
+}
+
+# The TOOL_VERSION in hotreload-ios.sh at git revision $1 of the tool folder.
+version_at() {
+    git -C "$TOOL_DIR" show "$1:hotreload-ios.sh" 2>/dev/null \
+        | sed -nE 's/^TOOL_VERSION="([^"]+)".*/\1/p' | head -1 || true
+}
+
+# Runs git with $@ in the tool folder, printing its output, giving up after 15 s
+# and never asking for a password (so `version` can't hang).
+git_quick() {
+    local out pid i status=124
+    out="$(mktemp "${TMPDIR:-/tmp}/hotreload-ios-git.XXXXXX")" || return 1
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+        git -C "$TOOL_DIR" "$@" >"$out" 2>/dev/null &
+    pid=$!
+    for ((i = 0; i < 150; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then status=0; wait "$pid" || status=$?; break; fi
+        sleep 0.1
+    done
+    if [[ "$status" == 124 ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    cat "$out"; rm -f "$out"
+    return "$status"
+}
+
+# `hotreload-ios version`: the version line, which copy of the tool runs, and
+# whether the GitHub repository it was cloned from has a newer version on its
+# branch (D32). Read-only: it fetches, it never pulls.
+version_details() {
+    local cmd link branch upstream remote_ref changed behind ahead remote_version main_version heads=""
+    version_line
+    cmd="$(command -v hotreload-ios 2>/dev/null || true)"
+    if [[ -n "$cmd" ]]; then
+        link="$(readlink "$cmd" 2>/dev/null || true)"
+        printf '  Command:   %s%s\n' "$(short_path "$cmd")" "${link:+ → $(short_path "$link")}"
+    else
+        printf '  Command:   not on PATH (run ./install.sh)\n'
+    fi
+    printf '  Running:   %s\n' "$(short_path "$TOOL_DIR/hotreload-ios.sh")"
+    if ! git -C "$TOOL_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+        printf '  Updates:   can'"'"'t check: %s isn'"'"'t a git clone\n' "$(short_path "$TOOL_DIR")"
+        return 0
+    fi
+    branch="$(git -C "$TOOL_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    upstream="$(git -C "$TOOL_DIR" rev-parse --abbrev-ref '@{u}' 2>/dev/null || true)"
+    changed="$(git -C "$TOOL_DIR" status --porcelain 2>/dev/null | grep -c . || true)"
+    printf '  Branch:    %s%s%s\n' "$branch" "${upstream:+ (tracks $upstream)}" \
+        "$([[ "${changed:-0}" -gt 0 ]] && printf ', %s file(s) changed and not committed' "$changed")"
+    if ! git -C "$TOOL_DIR" remote get-url origin >/dev/null 2>&1; then
+        printf '  Updates:   can'"'"'t check: the clone has no remote named origin\n'
+        return 0
+    fi
+    # Compare with the branch it tracks; without one, with the same branch on origin
+    remote_ref="$upstream"
+    if [[ -z "$remote_ref" || "$remote_ref" != origin/* ]]; then remote_ref="origin/$branch"; fi
+    printf '  Checking:  %s …\n' "$(git -C "$TOOL_DIR" remote get-url origin 2>/dev/null)"
+    if ! heads="$(git_quick ls-remote --heads origin)"; then
+        if git -C "$TOOL_DIR" rev-parse --verify --quiet "$remote_ref" >/dev/null; then
+            printf '  Network:   ⚠️ couldn'"'"'t reach origin (no network or no access); comparing with the copy of %s fetched earlier\n' "$remote_ref"
+        else
+            printf '  Updates:   ⚠️ couldn'"'"'t reach origin (no network or no access)\n'
+            return 0
+        fi
+    elif ! grep -q "[[:space:]]refs/heads/${remote_ref#origin/}\$" <<<"$heads"; then
+        printf '  Updates:   branch %s isn'"'"'t on origin (not pushed)\n' "${remote_ref#origin/}"
+        remote_ref=""
+    else
+        git_quick fetch --quiet origin "${remote_ref#origin/}" >/dev/null || true
+    fi
+    if [[ -z "$remote_ref" ]]; then
+        :
+    elif ! git -C "$TOOL_DIR" rev-parse --verify --quiet "$remote_ref" >/dev/null; then
+        printf '  Updates:   %s isn'"'"'t known here yet\n' "$remote_ref"
+    else
+        behind="$(git -C "$TOOL_DIR" rev-list --count "HEAD..$remote_ref" 2>/dev/null || echo 0)"
+        ahead="$(git -C "$TOOL_DIR" rev-list --count "$remote_ref..HEAD" 2>/dev/null || echo 0)"
+        remote_version="$(version_at "$remote_ref")"
+        if [[ "$behind" -eq 0 && "$ahead" -eq 0 ]]; then
+            printf '  Updates:   ✓ up to date with %s (%s)\n' "$remote_ref" "${remote_version:-?}"
+        elif [[ "$behind" -gt 0 && "$ahead" -eq 0 ]]; then
+            printf '  Updates:   ⬆️ %s has %s (%s newer commit(s)). Update with:\n' "$remote_ref" "${remote_version:-?}" "$behind"
+            printf '               git -C %q pull\n' "$TOOL_DIR"
+        elif [[ "$behind" -eq 0 ]]; then
+            printf '  Updates:   %s commit(s) here aren'"'"'t on %s yet (%s there)\n' "$ahead" "$remote_ref" "${remote_version:-?}"
+        else
+            printf '  Updates:   ⚠️ this clone and %s have both changed (%s here, %s there: %s). Merge or reset by hand.\n' \
+                "$remote_ref" "$ahead" "$behind" "${remote_version:-?}"
+        fi
+    fi
+    # On another branch than main, also say what main has
+    if [[ "$remote_ref" != origin/main && -n "$heads" ]] && grep -q "[[:space:]]refs/heads/main\$" <<<"$heads" \
+       && git_quick fetch --quiet origin main >/dev/null \
+       && git -C "$TOOL_DIR" rev-parse --verify --quiet origin/main >/dev/null; then
+        main_version="$(version_at origin/main)"
+        printf '  main:      origin/main has %s\n' "${main_version:-?}"
+    fi
+}
+
 trap quit INT TERM
 
 case "$COMMAND" in
+    version-line)
+        version_line; exit 0 ;;
     version)
-        commit="$(git -C "$TOOL_DIR" describe --always --dirty 2>/dev/null || true)"
-        printf 'hotreload-ios %s (InjectionNext %s%s)\n' "$TOOL_VERSION" "$INJECTION_VERSION" "${commit:+, commit $commit}"
-        exit 0 ;;
+        version_details; exit 0 ;;
     uninstall)
         uninstall; exit 0 ;;
     setup)

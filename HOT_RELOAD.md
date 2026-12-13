@@ -151,7 +151,8 @@ hotreload-ios                 # (default "run") build + install + launch with ho
 hotreload-ios launch          # reinstall + relaunch the last build, no rebuild
 hotreload-ios setup           # only download InjectionNext and build the helper
 hotreload-ios uninstall       # remove the command and the download (see "Removing it")
-hotreload-ios --version       # this tool's version, the InjectionNext release and the git commit
+hotreload-ios version         # version, where the command is installed, and whether GitHub has a newer one
+hotreload-ios --version       # only the version line: version, InjectionNext release, git commit
 hotreload-ios --help          # all options
 ```
 
@@ -162,6 +163,31 @@ hotreload-ios --help          # all options
 | `--sim UDID` | Simulator to run on (default: the open one, or ask) |
 | `-c, --configuration NAME` | Build configuration (default: the one the scheme's Run action uses, see [Build configuration](#build-configuration)) |
 | `-v, --verbose` | Also show InjectionNext's raw log lines (see [What the terminal shows](#what-the-terminal-shows)) |
+
+### Which version you have, and updating it
+
+`hotreload-ios version` says which copy of the tool runs and whether the GitHub repository it was cloned from has a newer one on the same branch:
+
+```
+hotreload-ios 1.3.0 (InjectionNext 2.0.2RC6, commit 1a2b3c4)
+  Command:   ~/.local/bin/hotreload-ios → ~/Developer/hotreload-ios/hotreload-ios.sh
+  Running:   ~/Developer/hotreload-ios/hotreload-ios.sh
+  Branch:    main (tracks origin/main)
+  Checking:  https://github.com/…/my-script-dev.git …
+  Updates:   ⬆️ origin/main has 1.3.2 (4 newer commit(s)). Update with:
+               git -C ~/Developer/hotreload-ios pull
+```
+
+| `Updates:` line | Meaning |
+|---|---|
+| `✓ up to date with origin/<branch> (1.3.0)` | Nothing newer on GitHub |
+| `⬆️ origin/<branch> has X (N newer commit(s))` | Run the `git pull` it prints. Nothing else is needed: InjectionNext stays the pinned release and the helper is rebuilt by itself |
+| `N commit(s) here aren't on origin/<branch> yet` | This clone has commits that weren't pushed |
+| `⚠️ this clone and origin/<branch> have both changed` | Merge or reset by hand |
+| `branch X isn't on origin (not pushed)` | The branch only exists in this clone |
+| `⚠️ couldn't reach origin` | No network or no access; it compares with what was fetched last, if anything |
+
+On a branch other than `main`, a last line says which version `origin/main` has. The check fetches from `origin` (at most 15 s, never asks for a password) and never changes your files. `--version` (`-V`) prints only the first line, without the check. A copy that isn't a git clone (a downloaded zip) can't be checked.
 
 ### Per-project defaults: `.hotreload-ios`
 

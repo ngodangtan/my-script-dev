@@ -563,3 +563,16 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Copying whole logs**: a full log of a big project is megabytes, and a copy xcodebuild doesn't know about still gets searched in full on every save. The archive holds one line per file (13 lines for ShopRx's 83 files).
   - **Restarting the app** for these files (D25): the user wants the change injected, and a restart doesn't need to happen, since the app's build compiles the file anyway.
 - **Consequences.** One extra file in the project's DerivedData logs folder (deleted with DerivedData). A command in the archive can point to an intermediate file list that a Clean Build Folder removed; the next build with hotreload-ios writes it again.
+
+## D32. `version` checks GitHub for a newer version
+**Date:** 2026-12-13 (1.3.0)
+- **Context.** The tool is used on more than one Mac, installed as a symlink into a git clone. While fixing the launch and hot-reload problems (D24–D31) it was repeatedly unclear which version the other Mac ran: a fix committed on one Mac but not pushed, or pushed but not pulled, looked like a fix that didn't work. `--version` printed the version and commit but couldn't say whether a newer one existed.
+- **Decision.**
+  - `hotreload-ios version` prints the version line, then the installed command and where its symlink points, the copy that runs, its branch, the branch it tracks and uncommitted changes, and compares the clone with `origin`: up to date, behind (with the newer version number and the exact `git -C <folder> pull`), ahead (not pushed), diverged, branch not on origin, or origin unreachable (then it compares with the last fetched copy, if any). On a branch other than `main` it also names `origin/main`'s version. The versions come from `TOOL_VERSION` in `hotreload-ios.sh` at the remote commit (`git show`).
+  - It runs `git ls-remote --heads origin` and then `git fetch origin <branch>`, each limited to 15 s, with `GIT_TERMINAL_PROMPT=0` and ssh `BatchMode`, so it never hangs or asks for a password. It never pulls or changes files.
+  - `-V` / `--version` print only the version line, without network access, so scripts and bug reports keep the old one-line output.
+- **Rejected.**
+  - **Checking for updates on every run**: a network call, and possibly a credential prompt, before each build; and the user decides when to update.
+  - **Pulling automatically**: it would change the tool under a running session and could clobber local commits.
+  - **Comparing with GitHub's API or release tags**: the repository has no releases, and the clone's own `origin` covers private forks and other hosts without extra setup.
+- **Consequences.** New behaviour of an existing command, so a minor version (1.3.0, D19). `version` needs network access to say more than the local facts; without it, it says so.
