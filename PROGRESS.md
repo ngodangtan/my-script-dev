@@ -42,7 +42,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | `hotreload-ios version` says which copy runs and whether GitHub has a newer version (D32) | ✅ Tested in a throwaway clone (1.3.0) |
 | After an injection, the screen on top gets new view properties before it is rebuilt; its layout stays intact and changed initial values show (D33) | ✅ Tested on a copy of the ShopRx project (1.3.1) |
 | A `UITableViewController` on top keeps its list after a save, and shows changed cell code (D35) | ✅ Tested on a copy of the ShopRx workspace, Example app (1.4.1) |
-| Version | **1.4.1** (`hotreload-ios --version`; D19) |
+| Saving a file of another app or a target the app doesn't use says so instead of rebuilding and restarting (D36) | ✅ Tested offline on the ShopRx workspace (1.4.2) |
+| App code behind a `NSClassFromString("XCTestCase")` unit-test check runs, as under ⌘R (D37) | ✅ Tested live on a copy of the ShopRx workspace, scheme ShopRx-UAT (1.5.0) |
+| Version | **1.5.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -723,6 +725,20 @@ Not tested: the affected app with 1.2.5.
 | New helper: `EnvironmentListViewController.swift` `content.text = screen.title` → `screen.title + " HR"` | ✅ every screen row reads "… HR" right after the save |
 | Helper builds with `-Werror -Wall` | ✅ |
 | Not tested: a `UICollectionViewController` on top (same code path, `reloadData`) | ⏳ |
+
+## 2026-12-13: Don't restart for a file of another app (1.4.2, D36)
+
+- **Reported.** In the ShopRx workspace, running scheme `Example`, a `print` added to `ShopRx/App/AppEnvironment.swift` printed `No compile command yet for AppEnvironment.swift … Rebuilding and restarting…` with `Cause: Scheme Example doesn't build target ShopRx…` and `Fix: … add it to scheme Example's Build list`. The script then rebuilt and restarted Example for nothing.
+- **Found.** `AppEnvironment.swift` is only in target `ShopRx`, the workspace's other app (`ShopRx.app`). Example never compiles or runs it, so no rebuild of Example could give it a command, and adding an app target to Example's scheme isn't a fix.
+- **Changed.** `restart_for_new_files`: a file whose only targets are ones the app's last build didn't compile (`unbuilt_target_of`) is no longer rebuilt and restarted for, unless a `project.pbxproj` in the project folder is newer than that build (`project_changed_since_build`: membership may just have changed). When the target builds a `.app` of its own (`is_app_target`), the message and `explain_no_command`'s `Cause:`/`Fix:` say it's a different app and print `hotreload-ios --scheme <its scheme>`.
+- **Tested** (offline, on the reported workspace's DerivedData, functions sourced from the script): `AppEnvironment.swift` → target `ShopRx`, app; `Example/AppDelegate.swift` → in the build; `ShopRxTests/Stubs/Stubs.swift` → target `ShopRxTests`, not an app; a file in no target → none (restart as before). Project files older than the build → unchanged; against an older build log → changed. `explain_no_command` printed the new cause, with fix `hotreload-ios --scheme ShopRx-UAT`. `bash -n` passes. Not run live.
+
+## 2026-12-13: Hide XCTest from the app, so its start-up code runs (1.5.0, D37)
+
+- **Reported.** A `print` in `AppEnvironment.init` (ShopRx app) never showed, even after a restart.
+- **Found** (live, copy of the workspace, scheme ShopRx-UAT). ShopRx's `didFinishLaunching` only calls `ThirdPartySDKs.configure(environment: .current, …)`, the only start-up use of `AppEnvironment.current`, when `NSClassFromString("XCTestCase") == nil`. InjectionNext's iOSInjection bundle links `XCTest.framework` and `libXCTestSwiftSupport` (`otool -L`), so under hotreload-ios the class exists. A print of the check gave `isRunningUnitTests=true`: the app skipped its SDK set-up and environment, and the print with them.
+- **Changed.** New `XCTestGuard.m`, built into `AutoReload.dylib` (`ensure_helper`). It interposes `NSClassFromString`, `objc_getClass` and `objc_lookUpClass` and returns nil for names starting with `XCT`/`XCUI` unless the direct caller is InjectionNext's bundle or one of Xcode's XCTest libraries (`HOTRELOAD_XCTEST_DIR` = the simulator platform's Developer folder). It prints `🔥 AutoReload: hid XCTestCase from the app …` once. `HOTRELOAD_HIDE_XCTEST=0` turns it off (new env var: minor version).
+- **Tested** (live, a copy of the workspace in `~/hotreload-selftest-shoprx`, a new iPhone 17 Pro / iOS 27.2 simulator, `expect`): before, `isRunningUnitTests=true` and no print. After, launch printed the hide notice, `isRunningUnitTests=false` and the `AppEnvironment` print. Saving `AppEnvironment.swift` gave `Injected AppEnvironment.swift in 1.2s`. After `r` the edited print showed. With `HOTRELOAD_HIDE_XCTEST=0` (`launch`), `isRunningUnitTests=true` again. Helper builds with `-Werror -Wall`; `bash -n` passes. Copy, its DerivedData and the simulator deleted afterwards.
 
 ## Known limitations
 

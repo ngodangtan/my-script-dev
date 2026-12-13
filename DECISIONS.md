@@ -618,3 +618,25 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Removing the subviews and calling `reloadData` afterwards**: also drops what the list owns besides cells (background view, refresh control, section headers being reused) and its scroll indicators.
   - **Skipping table/collection view controllers**: their cell code is what changes most often, and `reloadData` shows it.
 - **Consequences.** A `UITableViewController`/`UICollectionViewController` on top keeps its list after any save, and shows changed cell code. A `viewDidLoad()` that adds its own subviews straight onto the table or collection view (not `tableHeaderView`, `backgroundView` or `refreshControl`, which replace) adds them a second time on each save: press `r` if that shows.
+
+## D36. Don't rebuild and restart for a file the app's build can't compile
+**Date:** 2026-12-13 (1.4.2)
+- **Context.** In a workspace with two apps (ShopRx and Example), running Example and saving a file of the ShopRx app target rebuilt and restarted Example (D17/D25 fallback), and the `Fix:` line told you to add ShopRx to Example's scheme.
+- **Decision.** Before that fallback, if the file is only in file lists of targets the app's last build didn't compile, and no `project.pbxproj` changed since that build, print why and do nothing. If one of those targets builds its own `.app`, call it a different app and name the command that hot reloads it (`--scheme`, from `scheme_for_target`).
+- **Rejected.**
+  - **Rebuilding anyway, as before**: the build can't compile the file, so it only costs a restart and the app's state.
+  - **Building that target's scheme** (as D28 does for frameworks): its code still wouldn't run in the app that's running.
+  - **Telling you to add the target to the scheme**: right for a framework the app should use, wrong for an app or test target.
+- **Consequences.** Saving a file of another app, a test target or an unused framework leaves the app running and says why (once per file until `r`, as log-filter.pl reports a file once). If you just ticked the file into the app's target, the changed `project.pbxproj` keeps the old rebuild-and-restart behaviour.
+
+## D37. Hide XCTest's classes from the app
+**Date:** 2026-12-13 (1.5.0)
+- **Context.** InjectionNext's iOSInjection bundle links XCTest (D18), so XCTest is loaded in every app hotreload-ios launches. Apps commonly detect unit tests with `NSClassFromString("XCTestCase") != nil` and skip their start-up. In ShopRx that skipped SDK set-up and `AppEnvironment.current`, so a `print` there never ran, even after a restart. The app behaved differently from ⌘R, which hotreload-ios must not cause.
+- **Decision.** The helper (`XCTestGuard.m`) interposes `NSClassFromString`, `objc_getClass` and `objc_lookUpClass` and returns nil for `XCT…`/`XCUI…` names, unless the direct caller is InjectionNext's bundle or an Xcode XCTest library (by return address, as NetworkGuard does, D16). A thread-local flag lets an allowed lookup's own nested calls through. It prints one line the first time it hides something. `HOTRELOAD_HIDE_XCTEST=0` turns it off.
+- **Rejected.**
+  - **Telling users to change their check** (to `XCTestConfigurationFilePath`): the tool must not need project changes, and the problem is invisible until you dig.
+  - **Not loading XCTest**: the bundle links it non-weakly, so the app wouldn't start (D18).
+  - **Unregistering XCTest's classes**: no runtime API for it, and InjectionNext uses them.
+  - **Hiding from everyone but the app's executable**: code InjectionNext recompiles from the app runs from other dylibs and must get the same answer as the app.
+- **Consequences.** The common checks behave as under ⌘R. Not covered: `objc_getClassList`/`objc_copyClassList`, `Bundle.allFrameworks`, `dlopen`/`dlsym` checks, or Swift metadata lookups for XCTest types. InjectionNext's own test injection still sees XCTest. Depends on InjectionNext and XCTest loading from the paths hotreload-ios passes (the bundle folder, the platform's Developer folder).
+

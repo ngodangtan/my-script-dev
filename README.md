@@ -68,6 +68,7 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionNext's become one status line per save; also makes InjectionNext's ignored first change so your first save works |
+| [`XCTestGuard.m`](XCTestGuard.m) | Built into the helper: hides XCTest (which InjectionNext loads) from your app, so a "running unit tests?" check answers no, as under ⌘R. |
 | [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionNext's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift), recreates the screen's view properties and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |

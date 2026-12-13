@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.4.1"
+TOOL_VERSION="1.5.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -79,7 +79,8 @@ While it runs:  r = restart app (rebuild changed files)   q = quit
 Saving a new or renamed .swift file rebuilds and relaunches the app by itself (AUTO_RESTART=0 turns that off).
 
 Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, AUTO_RESTART, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
-  HOTRELOAD_NETWORK_GUARD=0 (let InjectionNext use the network), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
+  HOTRELOAD_NETWORK_GUARD=0 (let InjectionNext use the network),
+  HOTRELOAD_HIDE_XCTEST=0 (let the app see XCTest, which InjectionNext loads), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
@@ -287,7 +288,7 @@ verify_injection() {
 }
 
 ensure_helper() {
-    local srcs=("$TOOL_DIR/AutoReload.m" "$TOOL_DIR/NetworkGuard.c") src fresh=1
+    local srcs=("$TOOL_DIR/AutoReload.m" "$TOOL_DIR/NetworkGuard.c" "$TOOL_DIR/XCTestGuard.m") src fresh=1
     for src in "${srcs[@]}"; do
         [[ -f "$HELPER_LIB" && "$HELPER_LIB" -nt "$src" ]] || fresh=0
     done
@@ -1151,6 +1152,8 @@ start_app() {
     SIMCTL_CHILD_HOTRELOAD_GUARD_DIR="$(dirname "$INJECTION_LIB")" \
     SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
+    SIMCTL_CHILD_HOTRELOAD_XCTEST_DIR="$SIM_PLATFORM_DEV/" \
+    SIMCTL_CHILD_HOTRELOAD_HIDE_XCTEST="${HOTRELOAD_HIDE_XCTEST:-1}" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
         > >(tee "$CONSOLE_LOG" \
               | HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
@@ -1247,6 +1250,37 @@ other_scheme_target() {
         fi
     done < <(other_scheme_lists)
 }
+# The target whose file list (any configuration) has $1 when the app's last
+# build compiled none of them: a target the app neither builds nor uses
+# (another app, an unused framework, tests). Empty if the build log names no
+# targets.
+unbuilt_target_of() {
+    local list t first=""
+    built_targets
+    [[ -n "$BUILT_TARGETS" ]] || return 0
+    while IFS= read -r list; do
+        [[ -n "$list" ]] || continue
+        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$1" >/dev/null; then
+            t="${list%/Objects-normal/*}"; t="${t##*/}"; t="${t%.build}"; t="${t%-t}"
+            if grep -Fxq -- "$t" <<<"$BUILT_TARGETS"; then return 0; fi
+            if [[ -z "$first" ]]; then first="$t"; fi
+        fi
+    done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
+    if [[ -n "$first" ]]; then printf '%s\n' "$first"; fi
+}
+# Whether target $1 builds an app of its own (a .app in any simulator products folder)
+is_app_target() {
+    [[ -n "$APP_PATH" && "$1" != "$TARGET_NAME" ]] || return 1
+    compgen -G "${APP_PATH%/*/*}/*-iphonesimulator/$1.app" >/dev/null
+}
+# Whether a project file in the project folder changed after the app's last
+# build (a target membership or scheme may have changed); yes if unknown.
+project_changed_since_build() {
+    local log="${APP_BUILD_LOG:-$BUILT_TARGETS_LOG}"
+    [[ -n "$log" && -f "$log" ]] || return 0
+    [[ -n "$(find "$PROJECT_DIR" -maxdepth 6 -path "$PROJECT_DIR/Pods" -prune -o \
+                  -name project.pbxproj -newer "$log" -print 2>/dev/null | head -1)" ]]
+}
 # Why InjectionNext has no compile command for $1: prints a short block and
 # saves the details to the reports folder (D30). $2 = what the script does next.
 explain_no_command() {
@@ -1309,6 +1343,9 @@ explain_no_command() {
     elif [[ "${wmo:-0}" -gt 0 ]]; then
         cause="Target $target is compiled whole-module, so no command compiles $name on its own. hotreload-ios asks for single-file builds, but SWIFT_OPTIMIZATION_LEVEL = -Owholemodule (or -wmo in OTHER_SWIFT_FLAGS) in $target's $CONFIG_NAME configuration overrides that."
         fix="Set $target's Optimization Level for $CONFIG_NAME to -Onone or -O (or remove -wmo), then press r."
+    elif [[ "$in_build" == no && "$used" == no ]] && is_app_target "$target"; then
+        cause="$name belongs to $target, a separate app ($target.app), not to the app that's running ($TARGET_NAME, scheme $SCHEME_NAME). $target's code never runs in $TARGET_NAME, so the edit can't reach it, and rebuilding $SCHEME_NAME doesn't compile it."
+        fix="Make the change in $TARGET_NAME's own files, or hot reload $target instead: press q, then run hotreload-ios --scheme ${scheme:-<a scheme that runs $target>}."
     elif [[ "$in_build" == no && "$used" == no ]]; then
         cause="Scheme $SCHEME_NAME doesn't build target $target, and no Swift file the app's build compiles imports $module, so hotreload-ios doesn't build it either."
         fix="If the app uses $target, add it to scheme $SCHEME_NAME's Build list (or turn on Find Implicit Dependencies), then press r."
@@ -1377,7 +1414,7 @@ explain_no_command() {
 restart_for_new_files() {
     [[ -s "$NEW_FILES" ]] || return 0
     sleep 1   # Xcode may still be writing the project file; renames save several files
-    local files f restart="" inject="" name
+    local files f restart="" inject="" name t
     files="$(sort -u "$NEW_FILES")"
     rm -f "$NEW_FILES"
     while IFS= read -r f; do
@@ -1404,6 +1441,15 @@ restart_for_new_files() {
             explain_no_command "$f" "nothing (already rebuilt once for it)"
         elif in_built_target "$f"; then
             inject+="$f"$'\n'   # a file the app's build already compiles: no restart needed (D31)
+        elif t="$(unbuilt_target_of "$f")" && [[ -n "$t" ]] && ! project_changed_since_build; then
+            # Only in targets the app neither builds nor uses (another app, an
+            # unused framework): a rebuild wouldn't compile it, so don't restart (D36)
+            if is_app_target "$t"; then
+                err "$name is in $t, a different app from the one running ($TARGET_NAME), so it can't be hot reloaded here. Not restarting."
+            else
+                err "$name is in target $t, which scheme $SCHEME_NAME doesn't build and the app doesn't use, so it can't be hot reloaded. Not restarting."
+            fi
+            explain_no_command "$f" "nothing (rebuilding $SCHEME_NAME wouldn't compile it)"
         else
             restart+="$f"$'\n'
         fi
@@ -1734,6 +1780,7 @@ diagnose_stop() {
         echo "simctl status: $status"
         echo "App pid:       ${pid:-unknown}${running:+ (still running)}"
         echo "Network guard: ${HOTRELOAD_NETWORK_GUARD:-1}"
+        echo "Hide XCTest:   ${HOTRELOAD_HIDE_XCTEST:-1}"
         echo
         echo "== Summary =="
         echo "$summary"

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D35). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D37). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -24,7 +24,7 @@ bash -n hotreload-ios.sh          # syntax checks
 perl -c log-filter.pl
 ```
 
-`ensure_helper` rebuilds `AutoReload.dylib` whenever `AutoReload.m` or `NetworkGuard.c` is newer than the dylib, so the next `hotreload-ios setup` or run picks up changes. `-Werror -Wall` is on.
+`ensure_helper` rebuilds `AutoReload.dylib` whenever `AutoReload.m`, `NetworkGuard.c` or `XCTestGuard.m` is newer than the dylib, so the next `hotreload-ios setup` or run picks up changes. `-Werror -Wall` is on.
 
 You can test `log-filter.pl` offline by piping captured console lines into it, with `HR_PRIME_DIR`, `HR_BUNDLE_ID`, `HR_PROJECT_DIR` and `HR_NEW_FILES` set as `start_app` sets them.
 
@@ -66,8 +66,9 @@ The pieces only make sense together:
   - hands `⚠️ Could not locate command for <path>` to the same restart (once per file), which the script does once per file until `r` (`REBUILT_FOR`, D25).
 
   Upstream log wording changes break this file first.
-- **`AutoReload.m` + `NetworkGuard.c`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
+- **`AutoReload.m` + `NetworkGuard.c` + `XCTestGuard.m`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
   - AutoReload listens for `INJECTION_BUNDLE_NOTIFICATION`. It resets `disposeBag` through Swift ABI symbols (RxSwift, D7), gives every view property with an initial value a new instance by calling its Swift property initializer (`…Cvpfi` / `…CSgvpfi`, matched by demangled name, newest image first: `ARRefreshViewProperties`, D33), and rebuilds the visible UIKit screen, leaving SwiftUI screens alone. When the screen's root view is a `UITableView`/`UICollectionView` (a `UITableViewController`/`UICollectionViewController`), its subviews are the cells: they're kept and the list gets `reloadData` instead (D35).
+  - XCTestGuard interposes `NSClassFromString`/`objc_getClass`/`objc_lookUpClass` so `XCT…`/`XCUI…` classes (XCTest is loaded because the InjectionNext bundle links it) look absent to the app, and a `NSClassFromString("XCTestCase")` unit-test check answers no, as under ⌘R; only InjectionNext's bundle and Xcode's XCTest libraries see them. Turn it off with `HOTRELOAD_HIDE_XCTEST=0` (D37).
   - NetworkGuard uses dyld `__interpose`. For callers whose return address is inside the iOSInjection bundle directory, it allows loopback/Unix sockets only. App code is untouched. Turn it off with `HOTRELOAD_NETWORK_GUARD=0`.
 - **InjectionNext.app must not be running.** If it is, the bundle connects to it on port 8887 instead of running standalone. `check_injection_app_not_running` warns about this.
 
