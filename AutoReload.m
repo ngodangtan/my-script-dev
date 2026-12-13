@@ -220,14 +220,22 @@ static void ARReload(UIViewController *vc) {
     }
     BOOL resetBindings = ARResetDisposeBag(vc);
     UIView *view = vc.view;
-    for (UIView *subview in [view.subviews copy]) {
-        [subview removeFromSuperview];
-    }
-    for (CALayer *layer in [view.layer.sublayers copy]) {
-        [layer removeFromSuperlayer];
+    // A UITableViewController's or UICollectionViewController's view is the list
+    // itself: its subviews are the cells, which the list keeps track of. Removing
+    // them blanks the screen, and viewDidLoad doesn't bring them back (D35). The
+    // list is reloaded instead, so changed cell code shows too.
+    BOOL listRoot = [view isKindOfClass:UITableView.class] || [view isKindOfClass:UICollectionView.class];
+    if (!listRoot) {
+        for (UIView *subview in [view.subviews copy]) {
+            [subview removeFromSuperview];
+        }
+        for (CALayer *layer in [view.layer.sublayers copy]) {
+            [layer removeFromSuperlayer];
+        }
     }
     NSUInteger fresh = ARRefreshViewProperties(vc);
     [vc viewDidLoad];
+    if (listRoot) [(id)view reloadData];
     [vc viewWillAppear:NO];
     [view setNeedsLayout];
     [view layoutIfNeeded];

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D34). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D35). Read the relevant entry before changing behaviour.
 
 ## Commands
 
@@ -67,7 +67,7 @@ The pieces only make sense together:
 
   Upstream log wording changes break this file first.
 - **`AutoReload.m` + `NetworkGuard.c`** are compiled together into one simulator dylib that is injected next to InjectionNext. It is never part of the app.
-  - AutoReload listens for `INJECTION_BUNDLE_NOTIFICATION`. It resets `disposeBag` through Swift ABI symbols (RxSwift, D7), gives every view property with an initial value a new instance by calling its Swift property initializer (`…Cvpfi` / `…CSgvpfi`, matched by demangled name, newest image first: `ARRefreshViewProperties`, D33), and rebuilds the visible UIKit screen, leaving SwiftUI screens alone.
+  - AutoReload listens for `INJECTION_BUNDLE_NOTIFICATION`. It resets `disposeBag` through Swift ABI symbols (RxSwift, D7), gives every view property with an initial value a new instance by calling its Swift property initializer (`…Cvpfi` / `…CSgvpfi`, matched by demangled name, newest image first: `ARRefreshViewProperties`, D33), and rebuilds the visible UIKit screen, leaving SwiftUI screens alone. When the screen's root view is a `UITableView`/`UICollectionView` (a `UITableViewController`/`UICollectionViewController`), its subviews are the cells: they're kept and the list gets `reloadData` instead (D35).
   - NetworkGuard uses dyld `__interpose`. For callers whose return address is inside the iOSInjection bundle directory, it allows loopback/Unix sockets only. App code is untouched. Turn it off with `HOTRELOAD_NETWORK_GUARD=0`.
 - **InjectionNext.app must not be running.** If it is, the bundle connects to it on port 8887 instead of running standalone. `check_injection_app_not_running` warns about this.
 

@@ -41,7 +41,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of development pods and local packages outside the project folder hot reload (D34) | ✅ Tested on a copy of the ShopRx workspace with `../LoginKit` and `../ShopKit` (1.4.0) |
 | `hotreload-ios version` says which copy runs and whether GitHub has a newer version (D32) | ✅ Tested in a throwaway clone (1.3.0) |
 | After an injection, the screen on top gets new view properties before it is rebuilt; its layout stays intact and changed initial values show (D33) | ✅ Tested on a copy of the ShopRx project (1.3.1) |
-| Version | **1.4.0** (`hotreload-ios --version`; D19) |
+| A `UITableViewController` on top keeps its list after a save, and shows changed cell code (D35) | ✅ Tested on a copy of the ShopRx workspace, Example app (1.4.1) |
+| Version | **1.4.1** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -707,6 +708,21 @@ Not tested: the affected app with 1.2.5.
 | · `ShopKit` `PrimaryButton.swift`: `imagePadding = 8` → `10` | ✅ `Injected PrimaryButton.swift in 0.6s` directly |
 | · `q` | ✅ |
 | `bash -n hotreload-ios.sh`, `perl -c log-filter.pl` | ✅ |
+
+## 2026-12-13: Keep a list screen's cells when it's rebuilt (1.4.1, D35)
+
+- **Report:** in the ShopRx workspace's Example app, after saving `ProfileViewController.swift` the start screen showed only the large title "ShopRx Example"; the list was gone.
+- **Cause:** the screen on top was `EnvironmentListViewController`, a `UITableViewController` (console: `AutoReload: reloaded Example.EnvironmentListViewController`). AutoReload rebuilds the screen on top after every injection and removed its root view's subviews, which for a table view controller are the table's cells. `viewDidLoad()` doesn't reload the table, so they never came back.
+- **Fix:** `ARReload` leaves the subviews and sublayers of a `UITableView`/`UICollectionView` root view alone and calls `reloadData` after `viewDidLoad()`.
+- **Tests** (copy of the workspace with its development pods in `~/hotreload-selftest-listroot`, scheme Example, new iPhone 17 Pro iOS 27.2 simulator; copy, its DerivedData and the simulator deleted afterwards; `expect`):
+
+| Test | Result |
+|---|---|
+| Old helper: list on top, `ProfileViewController.swift` `.red` → `.blue` | ❌ reproduced: `reloaded EnvironmentListViewController`, screenshot shows only the title |
+| New helper: the same save, then a second one | ✅ `Injected ProfileViewController.swift in 2.3s / 0.6s · reloaded EnvironmentListViewController`; screenshots after each save match the one before |
+| New helper: `EnvironmentListViewController.swift` `content.text = screen.title` → `screen.title + " HR"` | ✅ every screen row reads "… HR" right after the save |
+| Helper builds with `-Werror -Wall` | ✅ |
+| Not tested: a `UICollectionViewController` on top (same code path, `reloadData`) | ⏳ |
 
 ## Known limitations
 

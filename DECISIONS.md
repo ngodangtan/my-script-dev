@@ -607,3 +607,14 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Reading the Podfile's `:path` entries**: covers only CocoaPods, needs a Ruby/Podfile parser, and misses local packages and workspace projects next to the folder; the file lists cover all of them and only what the build compiles.
   - **A `WATCH_DIRS` setting only**: users would have to know about the limitation first; it may still be added for folders the build doesn't compile.
 - **Consequences.** Saves in a development pod or local package next to the project inject like app files. A module only becomes watched once a build of the app compiles it (the folder list comes from the file lists). Folders the app's build doesn't compile (another scheme's targets outside the project folder) still aren't watched.
+
+## D35. Keep the cells of a table or collection view controller; reload the list instead
+**Date:** 2026-12-13 (1.4.1)
+- **Context.** In the ShopRx workspace's Example app, saving `ProfileViewController.swift` while the start screen (`EnvironmentListViewController`, a `UITableViewController`) was on top left only the large title "ShopRx Example": the whole list disappeared, on every save.
+- **Found** (console copy: `AutoReload: reloaded Example.EnvironmentListViewController (0 view properties recreated)`; reproduced in a copy of the workspace with the old helper, screenshot blank as reported). The helper rebuilds the screen on top, whatever file was saved (D6). A `UITableViewController`'s `view` **is** its table view, so "remove the root view's subviews" removed every cell (and the scroll indicators). The table still counted them as on screen, and `viewDidLoad()` (title, `register`) doesn't reload it, so nothing brought them back.
+- **Decision.** In `ARReload`, when the root view is a `UITableView` or `UICollectionView`, its subviews and sublayers are left alone; after `viewDidLoad()` the helper calls `reloadData` on it. Every other root view is rebuilt as before. Reloading also makes changed cell code (`cellForRowAt`) show at once.
+- **Rejected.**
+  - **Rebuilding only the controller whose file was saved**: a view model or cell change must still refresh the screen on top (D6), and the notification doesn't say which screen uses the injected classes.
+  - **Removing the subviews and calling `reloadData` afterwards**: also drops what the list owns besides cells (background view, refresh control, section headers being reused) and its scroll indicators.
+  - **Skipping table/collection view controllers**: their cell code is what changes most often, and `reloadData` shows it.
+- **Consequences.** A `UITableViewController`/`UICollectionViewController` on top keeps its list after any save, and shows changed cell code. A `viewDidLoad()` that adds its own subviews straight onto the table or collection view (not `tableHeaderView`, `backgroundView` or `refreshControl`, which replace) adds them a second time on each save: press `r` if that shows.
