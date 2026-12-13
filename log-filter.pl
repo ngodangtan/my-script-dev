@@ -17,6 +17,8 @@
 #   HR_PRIME_DIR     private folder InjectionNext watches, for the throwaway file
 #   HR_BUNDLE_ID     the app's bundle id (hides simctl's "com.example.App: 1234" line)
 #   HR_PROJECT_DIR   the project folder (to find the full path of a saved file)
+#   HR_SOURCE_DIRS   development pods and packages outside the project folder that
+#                    InjectionNext also watches, one per line (searched the same way)
 #   HR_NEW_FILES     if set: a saved file InjectionNext has no compile command for (new
 #                    or renamed, or a framework file last built by ⌘R) is appended to
 #                    this file, and hotreload-ios.sh rebuilds and relaunches
@@ -31,6 +33,7 @@ my $verbose     = $ENV{HR_VERBOSE} ? 1 : 0;
 my $prime_dir   = $ENV{HR_PRIME_DIR} // '';
 my $bundle_id   = $ENV{HR_BUNDLE_ID} // '';
 my $project_dir = $ENV{HR_PROJECT_DIR} // '';
+my @source_dirs = grep { $_ ne '' } split /\n/, ($ENV{HR_SOURCE_DIRS} // '');
 my $new_files   = $ENV{HR_NEW_FILES} // '';
 
 my $PRIME_FILE = 'hotreload-ios-prime.swift';
@@ -90,10 +93,12 @@ sub prime {
 }
 
 # InjectionNext only names the file ("[Foo.swift] Recompiling"). The saved file is
-# the most recently modified file with that name in the project folder.
+# the most recently modified file with that name in the project folder or in a
+# development pod or package outside it.
 sub saved_path {
     my $name = shift;
-    return undef if $project_dir eq '' || !-d $project_dir;
+    my @roots = grep { $_ ne '' && -d $_ } ($project_dir, @source_dirs);
+    return undef unless @roots;
     my ($best, $best_mtime);
     File::Find::find({
         wanted => sub {
@@ -108,7 +113,7 @@ sub saved_path {
                 ($best, $best_mtime) = ($File::Find::name, $mtime);
             }
         },
-    }, $project_dir);
+    }, @roots);
     return $best;
 }
 

@@ -132,15 +132,31 @@ and automatic restart. The folder is removed when you quit.
 command is in a build log, so a new or renamed `.swift` file can't be injected, nor can a file of one of your
 frameworks or modules that was last built by Xcode (⌘R builds log no compile commands). At start-up the script
 makes sure every Swift file of every target the build compiles (the app, its frameworks, frameworks of other
-projects in the workspace, local Swift packages; inside the project folder, not under `Pods/`) has one,
+projects in the workspace, local Swift packages, development pods; inside the project folder but not under
+`Pods/`, or in a development pod or package outside it, see below) has one,
 recompiling the ones that don't. For anything still missing, when you save
 it the script rebuilds and relaunches the app by itself (`▸ No compile command yet for X.swift … Rebuilding and
 restarting…`); the app then runs with the change, and later saves to it inject as usual. If the rebuild doesn't
 compile the file (a test file, or a file in no target), or a second save still finds no command, the script says
-so and doesn't restart for that file again; press `r` once you've fixed it. Files outside the
-project folder only get a message. Deleting a file doesn't trigger anything: press `r`. To press `r` yourself
+so and doesn't restart for that file again; press `r` once you've fixed it. A new file in a development pod
+only joins the build after `pod install` (CocoaPods lists a pod's files then), and the message says so. Other
+files outside the project folder only get a message. Deleting a file doesn't trigger anything: press `r`. To press `r` yourself
 instead, set `AUTO_RESTART=0` (environment or `.hotreload-ios`); you then get the old
 `❌ X.swift isn't in the last build … Press r` line.
+
+**Development pods and packages outside the project folder.** A development pod (`pod 'LoginKit', :path =>
+'../LoginKit'`), a local Swift package or another project of the workspace often sits next to the project folder
+instead of inside it. InjectionNext only sees saves in the folders it watches, so after each build the script adds
+the folder of each such module the build compiles: the nearest folder above its files with a `.podspec`,
+`Package.swift` or `.xcodeproj` (`../LoginKit`), or else the folder that holds its files. It says so at launch:
+
+```
+▸ Also watching (outside the project folder): ~/Desktop/App/LoginKit, ~/Desktop/App/ShopKit
+```
+
+Remote packages (checked out in DerivedData), pods under `Pods/` and generated files aren't watched, nor is a
+folder that contains the project folder or your home folder. A development pod inside the project folder
+(e.g. `LocalPods/X`) is already covered by the project folder.
 
 ---
 
@@ -435,10 +451,10 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 |---|---|
 | `hotreload-ios` (`~/Developer/hotreload-ios/hotreload-ios.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
-| **Build** | Runs `xcodebuild` with these settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `SWIFT_COMPILATION_MODE=singlefile` (and `SWIFT_WHOLE_MODULE_OPTIMIZATION=NO`): InjectionNext can only recompile a file that has its own `-primary-file` command in the log; a target compiled with Whole Module has none, so its files couldn't be hot reloaded (D26). The first build after updating recompiles such targets once<br>• `COMPILATION_CACHE_ENABLE_CACHING=NO`: with compilation caching, a file's command reads its source from the cache instead of naming it, so InjectionNext can't find it (D29)<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>• `OTHER_LDFLAGS += -Xlinker -no_deduplicate`: stops the linker merging identical functions; with `-interposable`, a merged one can otherwise be looked up by name at launch and not be found (D24)<br>If a Swift file of a target the build compiles (the app, its frameworks, other projects of the workspace, local Swift packages; in the project folder, not under `Pods/`) isn't the `-primary-file` of a compile command in any build log, the script touches that file and builds again (D25). |
+| **Build** | Runs `xcodebuild` with these settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `SWIFT_COMPILATION_MODE=singlefile` (and `SWIFT_WHOLE_MODULE_OPTIMIZATION=NO`): InjectionNext can only recompile a file that has its own `-primary-file` command in the log; a target compiled with Whole Module has none, so its files couldn't be hot reloaded (D26). The first build after updating recompiles such targets once<br>• `COMPILATION_CACHE_ENABLE_CACHING=NO`: with compilation caching, a file's command reads its source from the cache instead of naming it, so InjectionNext can't find it (D29)<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>• `OTHER_LDFLAGS += -Xlinker -no_deduplicate`: stops the linker merging identical functions; with `-interposable`, a merged one can otherwise be looked up by name at launch and not be found (D24)<br>If a Swift file of a target the build compiles (the app, its frameworks, other projects of the workspace, local Swift packages, development pods; in the project folder but not under `Pods/`, or in a development pod or package outside it) isn't the `-primary-file` of a compile command in any build log, the script touches that file and builds again (D25). |
 | **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionNext's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. The bundle links XCTest (InjectionNext can re-run tests after an injection); InjectionNext's own `copy_bundle.sh` copies XCTest into the app, so instead the script points dyld at the XCTest in the selected Xcode (`DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`). Like Xcode's ⌘R, it also sets `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` to the folders the frameworks were built in (the build products folder, each CocoaPods pod's subfolder, `PackageFrameworks`), so frameworks load from there before the copies inside the `.app`. |
 | **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. When it stops, the script works out why from `simctl`'s exit status, `launchctl` in the simulator, SpringBoard's `Process exited` line in the Simulator log, the crash report and the app's unfiltered console (kept in `~/Library/Caches/InjectionNext-cli/prime/<pid>.console.log` while it runs), and saves a report under `~/Library/Caches/InjectionNext-cli/reports/`. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
-| **Standalone mode** | The bundle first tries to connect to InjectionNext.app on `127.0.0.1:8887`. When nothing answers, it runs standalone (InjectionNext's InjectionLite code): the file watcher and recompiling run inside the simulator, so InjectionNext.app never needs to run. It watches only the project folder and DerivedData (`INJECTION_DIRECTORIES`). |
+| **Standalone mode** | The bundle first tries to connect to InjectionNext.app on `127.0.0.1:8887`. When nothing answers, it runs standalone (InjectionNext's InjectionLite code): the file watcher and recompiling run inside the simulator, so InjectionNext.app never needs to run. It watches only the project folder, DerivedData and the development pods and packages outside the project folder that the build compiles (`INJECTION_DIRECTORIES`, D34). |
 | `AutoReload.m` | A small Objective-C helper, compiled into `~/Library/Caches/InjectionNext-cli/AutoReload.dylib`. It listens for `INJECTION_BUNDLE_NOTIFICATION`. It then replaces the top view controller's `disposeBag` with a new RxSwift `DisposeBag` (only if the app uses RxSwift), which it creates through RxSwift's exported Swift symbols at runtime, gives each view property with an initial value a new view (it calls that property's Swift initializer, `…vpfi`, from the newest loaded image, found in the images' symbol tables), and rebuilds that screen. SwiftUI hosting screens are skipped. Thanks to it, the app needs no `@objc func injected()` methods. |
 
 Nothing from these tools is in the app target, so Release builds and archives aren't affected.
@@ -483,7 +499,7 @@ in-process check. The file check is what makes sure the code is the published, a
 
 | Symptom / message | Fix |
 |---|---|
-| Nothing happens after saving | Wait for `🔥 Hot reload ready` before the first save. Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder. |
+| Nothing happens after saving | Wait for `🔥 Hot reload ready` before the first save. Make sure the app is in the **foreground**, because changes are ignored while it's in the background. Check that the file is under the project folder, or in a development pod or package listed in the `Also watching` line at launch (a module the app's build doesn't compile isn't watched). |
 | `🔥 Hot reload ready` never appears / `✗ InjectionNext.app is running…` | Your app connected to InjectionNext.app instead of running standalone. Quit InjectionNext.app (menu bar icon › Quit) and press **`r`**. |
 | Nothing ever injects (project was moved or copied) | Standalone InjectionNext ignores files under `~/Library` and hidden (`.`) folders, and paths through a symlink such as `/tmp` don't match the build log. Keep the project in a normal folder such as `~/Desktop` or `~/Developer`. |
 | After a save the screen's layout breaks: views overlap, a logo or button is stretched, the change (e.g. a new button title) doesn't show | Fixed in 1.3.1: update hotreload-ios (`hotreload-ios version`). The helper ran `viewDidLoad()` again on the old view objects, which still held the previous layout. It now gives every view property with an initial value a new instance first. If it still happens, the view is assigned in `init` or a `lazy var`: press `r`. |

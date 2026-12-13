@@ -38,9 +38,10 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
 | Each fallback for a file with no compile command gives the root cause and the fix, and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.11) |
 | Files keep their compile command after xcodebuild prunes old logs; a missing one is built and injected without a restart (D31) | ✅ Tested in the ShopRx project (1.2.12); ⏳ to be confirmed on the affected app |
+| Files of development pods and local packages outside the project folder hot reload (D34) | ✅ Tested on a copy of the ShopRx workspace with `../LoginKit` and `../ShopKit` (1.4.0) |
 | `hotreload-ios version` says which copy runs and whether GitHub has a newer version (D32) | ✅ Tested in a throwaway clone (1.3.0) |
 | After an injection, the screen on top gets new view properties before it is rebuilt; its layout stays intact and changed initial values show (D33) | ✅ Tested on a copy of the ShopRx project (1.3.1) |
-| Version | **1.3.1** (`hotreload-ios --version`; D19) |
+| Version | **1.4.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -687,6 +688,25 @@ Not tested: the affected app with 1.2.5.
 | Home screen: struct method (`Review.swift`), then final-class extension (`HomeViewModel.swift`) | | ✅ both injected, layout intact |
 | `r` restart | | ✅ |
 | `bash -n`, `perl -c`, helper builds with `-Werror -Wall` | | ✅ |
+
+## 2026-12-13: Watch development pods and packages outside the project folder (1.4.0, D34)
+
+- **Report:** in the ShopRx workspace (`Testinjectioniii/` with development pods `../LoginKit` and `../ShopKit`), changing a text in `LoginKit/Sources/Login/LoginViewController.swift` didn't hot reload. Nothing was printed.
+- **Cause:** `INJECTION_DIRECTORIES` was only the project folder, DerivedData and the prime folder, so InjectionNext never saw saves in `../LoginKit`. The build logs already had `-primary-file` commands for the pod's files.
+- **Fix:** `find_source_dirs` finds the folders outside the project of the modules the build compiles (nearest folder with a `.podspec` / `Package.swift` / `.xcodeproj`) and adds them to `INJECTION_DIRECTORIES`; `▸ Also watching (outside the project folder): …` names them at launch. `own_paths` replaces the "project folder, not `Pods/`" filter everywhere, so these files also get the start-up compile-command check and the new-file restart. `log-filter.pl` searches them too (`HR_SOURCE_DIRS`). A new file in a development pod gets "run pod install".
+- **Tests:**
+
+| Test | Result |
+|---|---|
+| `find_source_dirs` on the real ShopRx DerivedData (read-only) | ✅ `LoginKit`, `ShopKit` only (Firebase / Google Maps checkouts in DerivedData skipped); 86 editable files, 35 of them in the pods; 0.6 s |
+| `is_own_path`: new file in `LoginKit`; file under `Pods/` | ✅ yes; no |
+| `add_to_target_hint`: file in `LoginKit`; file in the app | ✅ "run pod install"; "add it to a target in Xcode" |
+| Live, copy of the workspace (`~/hotreload-selftest-devpods`, new iPhone 17 Pro iOS 27.2 simulator, both deleted afterwards), `expect`: | |
+| · launch | ✅ `Also watching … LoginKit, … ShopKit`; InjectionNext's `Watching for source changes under` lists both |
+| · `LoginViewController.swift`: `"Welcome back"` → `"Welcome back HR"` | ✅ `Injected LoginViewController.swift in 0.7s · reloaded LoginViewController (Rx bindings reset)`. This first save went through the D31 fallback (build without restart, then injected): InjectionNext first read the logs of the original project's DerivedData folder (same project name, newer log), which has no command for the copy's paths. That only happens with two copies of one project |
+| · `ShopKit` `PrimaryButton.swift`: `imagePadding = 8` → `10` | ✅ `Injected PrimaryButton.swift in 0.6s` directly |
+| · `q` | ✅ |
+| `bash -n hotreload-ios.sh`, `perl -c log-filter.pl` | ✅ |
 
 ## Known limitations
 

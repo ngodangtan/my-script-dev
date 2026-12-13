@@ -57,6 +57,7 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 
 ## Works with
 - `.xcodeproj` and `.xcworkspace` (CocoaPods / SPM). The app target is found from the scheme.
+- **Development pods and local packages next to the project** (`pod 'X', :path => '../X'`): their files hot reload too; their folders are watched along with the project folder.
 - **UIKit** screens are rebuilt after each save.
 - **RxSwift** projects: a screen's `disposeBag` is reset, so old bindings stop.
 - **SwiftUI** screens are left alone, because rebuilding them would blank them. Press `r`, or use the `Inject` package for live SwiftUI reloads.

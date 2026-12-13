@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.3.1"
+TOOL_VERSION="1.4.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -769,22 +769,98 @@ all_file_lists() {
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
 }
 
-# The .swift files you can edit and hot reload: those of every target the build
-# compiles (the app, its frameworks, other projects of the workspace, local Swift
-# packages), inside the project folder but not under Pods/ (CocoaPods' read-only
-# copies). Remote packages are checked out in DerivedData, outside the project
-# folder. Without target names in the log, only the app target and the
-# frameworks embedded in the app.
-own_swift_files() {
+# Every .swift file the build compiles, as "file list<TAB>file" lines: those of
+# every target the build compiles (the app, its frameworks, pods, other projects
+# of the workspace, Swift packages). Without target names in the log, only the
+# app target and the frameworks embedded in the app.
+built_swift_files() {
     local list module
     built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
         module="${list##*/}"; module="${module%.SwiftFileList}"
         if [[ -n "$BUILT_TARGETS" || "$module" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$module.framework" ]]; then
-            sed -E 's/\\(.)/\1/g' "$list"
+            sed -E 's/\\(.)/\1/g' "$list" | L="$list" perl -pe 's/^/$ENV{L}\t/'
         fi
-    done < <(all_file_lists) | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" | sort -u || true
+    done < <(all_file_lists) || true
+}
+
+# Folders outside the project folder that hold Swift files the build compiles:
+# development pods (`pod 'X', :path => '../X'`), local Swift packages and
+# projects of the workspace kept next to the project (D34). InjectionNext only
+# watches INJECTION_DIRECTORIES, so without them a save there does nothing.
+# Each is the nearest folder above a file that has a .podspec, Package.swift or
+# .xcodeproj, or else the common folder of the target's files there; never one
+# that holds the project folder, nor DerivedData, ~/Library or a system folder
+# (remote packages and generated files). One per line; worked out once per
+# build log.
+SOURCE_DIRS="" SOURCE_DIRS_LOG="-"
+find_source_dirs() {
+    built_targets
+    [[ "$SOURCE_DIRS_LOG" != "$BUILT_TARGETS_LOG" ]] || return 0
+    SOURCE_DIRS="$(built_swift_files | /usr/bin/python3 -c '
+import os, sys
+project, home, derived, logs = sys.argv[1:5]
+def under(p, d):
+    return p == d or p.startswith(d.rstrip("/") + "/")
+blocked = [derived, logs, os.path.join(home, "Library"), "/Applications", "/Library", "/System",
+           "/usr", "/opt", "/private", "/var", "/tmp", "/bin", "/sbin", "/dev"]
+listing = {}
+def has_marker(d):
+    if d not in listing:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        listing[d] = any(n.endswith((".podspec", ".podspec.json", ".xcodeproj")) or n == "Package.swift"
+                         for n in names)
+    return listing[d]
+def allowed(d):
+    # not the home folder, the root, or a folder that holds the project folder
+    return d not in ("/", home) and not under(project, d) and not under(d, project)
+roots, loose = set(), {}
+for line in sys.stdin:
+    lst, _, f = line.rstrip("\n").partition("\t")
+    if not f.startswith("/") or under(f, project) or any(under(f, b) for b in blocked) \
+       or "/SourcePackages/checkouts/" in f or "/.build/checkouts/" in f:
+        continue
+    d = os.path.dirname(f)
+    while allowed(d):
+        if has_marker(d):
+            roots.add(d); break
+        d = os.path.dirname(d)
+    else:
+        loose.setdefault(lst, []).append(os.path.dirname(f))
+for lst, dirs in loose.items():
+    common = os.path.commonpath(dirs)
+    roots.update([common] if allowed(common) else dirs)
+kept = []
+for d in sorted(roots):
+    if not any(under(d, k) for k in kept):
+        kept.append(d)
+print("\n".join(kept))
+' "$PROJECT_DIR" "$HOME" "$DERIVED_DATA" "${LOGS_DIR%/Logs/Build}" || true)"
+    SOURCE_DIRS_LOG="$BUILT_TARGETS_LOG"
+}
+
+# Keeps the paths on stdin that are files you can edit: in the project folder
+# but not under Pods/ (CocoaPods' read-only copies), or in a SOURCE_DIRS folder.
+own_paths() {
+    { grep -F -f <(printf '%s/\n' "$PROJECT_DIR"; if [[ -n "$SOURCE_DIRS" ]]; then sed 's#$#/#' <<<"$SOURCE_DIRS"; fi) || true; } \
+        | { grep -Fv "$PROJECT_DIR/Pods/" || true; }
+}
+# Whether $1 is a file you can edit (see own_paths)
+is_own_path() {
+    [[ -n "$(own_paths <<<"$1")" ]]
+}
+
+# The .swift files you can edit and hot reload: those the build compiles (see
+# built_swift_files) that are in the project folder but not under Pods/, or in
+# a development pod or package outside it (SOURCE_DIRS). Remote packages are
+# checked out in DerivedData.
+own_swift_files() {
+    find_source_dirs
+    built_swift_files | cut -f2- | own_paths | sort -u || true
 }
 
 # The logged swift-frontend commands of every build log, one per line.
@@ -867,8 +943,7 @@ other_scheme_lists() {
         target="${target%.build}"; target="${target%-t}"
         module="${list##*/}"; module="${module%.SwiftFileList}"
         if ! grep -Fxq -- "$target" <<<"$BUILT_TARGETS" \
-           && [[ "$(sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" \
-                    | grep -Fvc "$PROJECT_DIR/Pods/" || true)" -gt 0 ]]; then
+           && [[ -n "$(sed -E 's/\\(.)/\1/g' "$list" | own_paths)" ]]; then
             cand+="$target	$module	$list"$'\n'   # has files of yours (not only Pods/)
         fi
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
@@ -884,7 +959,7 @@ other_scheme_lists() {
             if [[ -d "$APP_PATH/Frameworks/$module.framework" ]] || grep -Fxq -- "$module" <<<"$imports"; then
                 picked+="$list"$'\n'; added=1
                 printf '%s\t%s\n' "$target" "$list"
-                imports+=$'\n'"$(sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" | swift_imports)"
+                imports+=$'\n'"$(sed -E 's/\\(.)/\1/g' "$list" | own_paths | swift_imports)"
             fi
         done <<<"$cand"
     done
@@ -913,16 +988,17 @@ scheme_for_target() {
     schemes="$(head -1 <<<"$schemes")"; schemes="${schemes##*/}"; printf '%s\n' "${schemes%.xcscheme}"
 }
 
-# The own files (project folder, not Pods/) of the other-scheme targets that are
+# The own files (see own_paths) of the other-scheme targets that are
 # the -primary-file of no logged command, as "target<TAB>file" lines.
 other_scheme_missing() {
     local lines primary target list
+    find_source_dirs
     lines="$(other_scheme_lists)"
     [[ -n "$lines" ]] || return 0
     primary="$(frontend_commands | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
                | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | sort -u || true)"
     while IFS=$'\t' read -r target list; do
-        sed -E 's/\\(.)/\1/g' "$list" | grep -F "$PROJECT_DIR/" | grep -Fv "$PROJECT_DIR/Pods/" \
+        sed -E 's/\\(.)/\1/g' "$list" | own_paths \
             | grep -Fxv -f <(printf '%s\n' "$primary") | sed "s/^/$target	/" || true
     done <<<"$lines" | sort -u
 }
@@ -956,7 +1032,7 @@ build_app() {
     log "Building $SCHEME_NAME ($CONFIG_NAME) with injection flags"
     xcodebuild_run || return 1
     APP_BUILD_LOG="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
-    built_targets   # here, not in a subshell, so the cache is kept
+    built_targets; find_source_dirs   # here, not in a subshell, so the caches are kept
     local missing count f
     check_compile_commands; missing="$MISSING_FILES"
     if [[ -n "$missing" ]]; then
@@ -965,7 +1041,7 @@ build_app() {
         while IFS= read -r f; do touch "$f"; done <<<"$missing"
         xcodebuild_run || return 1
         APP_BUILD_LOG="$(ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | head -1 || true)"
-        built_targets
+        built_targets; find_source_dirs
         check_compile_commands; missing="$MISSING_FILES"
         if [[ -n "$missing" ]]; then
             count="$(wc -l <<<"$missing" | tr -d ' ')"
@@ -1024,6 +1100,30 @@ built_products_dirs() {
     printf '%s' "$dirs:$products/PackageFrameworks"
 }
 
+# Sets WATCH_DIRS to the folders InjectionNext watches, comma-separated
+# (INJECTION_DIRECTORIES):
+# the project folder, DerivedData, the prime folder and the development pods and
+# packages outside the project folder that the build compiles (D34). Says which
+# of the latter it watches whenever they change.
+WATCH_DIRS="" WATCHED_SOURCE_DIRS="-"
+watched_dirs() {
+    local dirs="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" d shown=""
+    find_source_dirs
+    while IFS= read -r d; do
+        [[ -n "$d" ]] || continue
+        if [[ "$d" == *,* ]]; then
+            err "Not watching $(short_path "$d"): InjectionNext can't watch a folder with a comma in its path, so its files won't hot reload."
+            continue
+        fi
+        dirs+=",$d"; shown+="${shown:+, }$(short_path "$d")"
+    done <<<"$SOURCE_DIRS"
+    if [[ "$SOURCE_DIRS" != "$WATCHED_SOURCE_DIRS" && -n "$shown" ]]; then
+        log "Also watching (outside the project folder): $shown"
+    fi
+    WATCHED_SOURCE_DIRS="$SOURCE_DIRS"
+    WATCH_DIRS="$dirs"
+}
+
 start_app() {
     rm -rf "$PRIME_DIR"; mkdir -p "$PRIME_DIR"
     local new_files=""
@@ -1041,19 +1141,20 @@ start_app() {
     # links a framework it doesn't embed, or embeds an older copy, runs as under
     # ⌘R instead of stopping with "Library not loaded" / "Symbol not found".
     local build_dirs; build_dirs="$(built_products_dirs "$(dirname "$APP_PATH")")"
+    watched_dirs
     SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$INJECTION_LIB:$HELPER_LIB" \
     SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$build_dirs" \
     SIMCTL_CHILD_DYLD_LIBRARY_PATH="$build_dirs" \
     SIMCTL_CHILD_DYLD_FALLBACK_FRAMEWORK_PATH="$SIM_PLATFORM_DEV/Library/Frameworks:/Library/Frameworks:/System/Library/Frameworks" \
     SIMCTL_CHILD_DYLD_FALLBACK_LIBRARY_PATH="$SIM_PLATFORM_DEV/usr/lib:/usr/local/lib:/usr/lib" \
-    SIMCTL_CHILD_INJECTION_DIRECTORIES="$PROJECT_DIR,$DERIVED_DATA,$PRIME_DIR" \
+    SIMCTL_CHILD_INJECTION_DIRECTORIES="$WATCH_DIRS" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_DIR="$(dirname "$INJECTION_LIB")" \
     SIMCTL_CHILD_HOTRELOAD_NETWORK_GUARD="${HOTRELOAD_NETWORK_GUARD:-1}" \
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
         xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
         > >(tee "$CONSOLE_LOG" \
               | HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
-                HR_PROJECT_DIR="$PROJECT_DIR" \
+                HR_PROJECT_DIR="$PROJECT_DIR" HR_SOURCE_DIRS="$SOURCE_DIRS" \
                 perl "$TOOL_DIR/log-filter.pl") 2>&1 &
     APP_PID=$!
     LAUNCHED_AT=$(date +%s)
@@ -1193,6 +1294,7 @@ explain_no_command() {
     if [[ -z "$target" ]]; then
         cause="No target built in this DerivedData folder compiles $name: it isn't a member of any target, or its target was never built from this workspace (only from another project or DerivedData folder)."
         fix="Check $name's Target Membership in Xcode. If it has one, build that target's scheme once from $CONTAINER (⌘B), then press r."
+        if [[ "$(add_to_target_hint "$f")" == *"pod install"* ]]; then fix="$(add_to_target_hint "$f")"; fi
     elif [[ "${usable:-0}" -gt 0 ]]; then
         if [[ -n "$inj_dirs" ]] && ! grep -Fx -- "$LOGS_DIR" <<<"$inj_dirs" >/dev/null; then
             cause="The build logs in $(short_path "$LOGS_DIR") have a usable command for $name, but InjectionNext reads the logs in $(short_path "$(head -1 <<<"$inj_dirs")")."
@@ -1281,8 +1383,8 @@ restart_for_new_files() {
     while IFS= read -r f; do
         [[ -n "$f" ]] || continue
         name="$(basename "$f")"
-        if [[ "$f" != "$PROJECT_DIR/"* ]]; then
-            err "$name isn't in the last build (it's outside the project folder). Press r to rebuild, then save again."
+        if ! is_own_path "$f"; then
+            err "$name isn't in the last build (it's outside the project folder and the development pods and packages it builds). Press r to rebuild, then save again."
         elif [[ -n "$(other_scheme_target "$f")" ]] && ! grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
             # A framework another scheme builds: build that scheme (no restart),
             # then touch the file so InjectionNext tries again (D28)
@@ -1334,10 +1436,25 @@ restart_for_new_files() {
         [[ -n "$f" ]] || continue
         if ! in_build "$f"; then
             NOT_IN_TARGET+="$f"$'\n'
-            err "$(basename "$f") isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If it should be, add it to a target in Xcode, then press r."
+            err "$(basename "$f") isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. $(add_to_target_hint "$f")"
             explain_no_command "$f" "nothing (the rebuild didn't compile it)"
         fi
     done <<<"$restart"
+}
+
+# How to get $1 compiled: a file of a development pod (a folder with a
+# .podspec above it) only joins the Pods project at `pod install`.
+add_to_target_hint() {
+    local d; d="$(dirname "$1")"
+    while [[ "$d" != "/" && "$d" != "$HOME" && "$d" != "$PROJECT_DIR" ]]; do
+        if compgen -G "$d/*.podspec" >/dev/null || compgen -G "$d/*.podspec.json" >/dev/null; then
+            printf 'It belongs to development pod %s: run pod install so the Pods project lists it, then press r.' \
+                "$(basename "$(compgen -G "$d/*.podspec*" | head -1)" | sed -E 's/\.podspec(\.json)?$//')"
+            return 0
+        fi
+        d="$(dirname "$d")"
+    done
+    printf 'If it should be, add it to a target in Xcode, then press r.'
 }
 
 # MARK: - Why the app stopped
