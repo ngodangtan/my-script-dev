@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.9"
+TOOL_VERSION="1.2.10"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -1079,6 +1079,8 @@ wait_for_command() {
         if [[ "$(frontend_commands | grep -aFc -- "-primary-file $escaped " || true)" -gt 0 ]]; then return 0; fi
         sleep 0.5
     done
+    err "No build log has a -primary-file command for $(basename "$1") 15 s after the build."
+    return 1
 }
 
 # Writes $1's own content back into it, so InjectionNext sees a change and tries
@@ -1100,6 +1102,88 @@ other_scheme_target() {
         fi
     done < <(other_scheme_lists)
 }
+# Why InjectionNext has no compile command for $1: prints a short block and
+# saves the details to the reports folder (D30). $2 = what the script does next.
+explain_no_command() {
+    local f="$1" next="$2" esc="${1// /\\ }" lists="" list t m target="" module="" commands
+    local in_build="no" used="no" scheme="" primary named cached wmo logs report summary
+    while IFS= read -r list; do
+        [[ -n "$list" ]] || continue
+        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$f" >/dev/null; then
+            lists+="$list"$'\n'
+            t="${list%/Objects-normal/*}"; t="${t##*/}"; t="${t%.build}"; t="${t%-t}"
+            m="${list##*/}"; m="${m%.SwiftFileList}"
+            if [[ -z "$target" ]]; then target="$t"; module="$m"; fi
+        fi
+    done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
+    built_targets
+    commands="$(frontend_commands)"
+    logs="$(compgen -G "$LOGS_DIR/*.xcactivitylog" | grep -c . || true)"
+    primary="$(grep -aFc -- "-primary-file $esc " <<<"$commands" || true)"
+    named="$(grep -aFc -- "$esc" <<<"$commands" || true)"
+    if [[ -n "$module" ]]; then
+        cached="$(grep -aF -- " -module-name $module " <<<"$commands" | grep -ac -- '-cache-compile-job' || true)"
+        wmo="$(grep -aF -- " -module-name $module " <<<"$commands" | grep -a -- ' -c ' | grep -avc -- '-primary-file' || true)"
+        if grep -Fxq -- "$target" <<<"$BUILT_TARGETS"; then in_build="yes"; fi
+        if [[ "$module" == "$APP_MODULE" ]]; then used="it's the app's own module"
+        elif [[ -d "$APP_PATH/Frameworks/$module.framework" ]]; then used="embedded in the app"
+        elif own_swift_files | swift_imports | grep -Fx -- "$module" >/dev/null; then used="imported by a file the app's build compiles"
+        fi
+        if [[ "$in_build" == yes ]]; then scheme="$SCHEME_NAME builds it"
+        else scheme="$(scheme_for_target "$target")"
+        fi
+    fi
+    summary="File:         $(short_path "$f")"
+    if [[ -n "$target" ]]; then
+        summary+=$'\n'"Target:       $target (module $module)"
+        summary+=$'\n'"App's build:  $([[ "$in_build" == yes ]] && echo "compiles $target" || echo "doesn't compile $target (scheme $SCHEME_NAME)")"
+        summary+=$'\n'"Used by app:  $used"
+        summary+=$'\n'"Own scheme:   ${scheme:-none found in the project folder}"
+    else
+        summary+=$'\n'"Target:       none (no target's file list in DerivedData has this file: not in a target, or that target was never built here)"
+    fi
+    summary+=$'\n'"Build logs:   $logs; commands with -primary-file for it: ${primary:-0}, naming it: ${named:-0}"
+    if [[ -n "$module" ]]; then
+        summary+=", $module compiled with caching: ${cached:-0}, whole-module: ${wmo:-0}"
+    fi
+    summary+=$'\n'"Next:         $next"
+    mkdir -p "$REPORTS_DIR"
+    report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-nocommand-$(basename "$f" .swift).txt"
+    {
+        echo "hotreload-ios: why InjectionNext has no compile command for a file"
+        echo
+        echo "Date:          $(date '+%Y-%m-%d %H:%M:%S %z')"
+        echo "Tool:          hotreload-ios $TOOL_VERSION · InjectionNext $INJECTION_VERSION ($INJECTION_APP)"
+        echo "Xcode:         $(xcodebuild -version 2>/dev/null | paste -sd' ' - || true)"
+        echo "Project:       $CONTAINER · scheme $SCHEME_NAME ($CONFIG_NAME) · target $TARGET_NAME"
+        echo "App:           $APP_PATH"
+        echo "Logs:          $LOGS_DIR"
+        echo
+        echo "== Summary =="
+        echo "$summary"
+        echo
+        echo "== File lists that have the file =="
+        echo "${lists:-(none)}"
+        echo "== Targets in the app's build log =="
+        echo "${BUILT_TARGETS:-(none found)}"
+        echo
+        echo "== Targets of other schemes the app uses (target, file list) =="
+        other_scheme_lists || true
+        echo
+        echo "== Compile commands that name the file (first 3, cut to 600 characters) =="
+        grep -aF -- "$esc" <<<"$commands" | head -3 | cut -c1-600 || true
+        if [[ -n "$module" ]]; then
+            echo
+            echo "== Compile commands of module $module (first 3, cut to 600 characters) =="
+            grep -aF -- " -module-name $module " <<<"$commands" | head -3 | cut -c1-600 || true
+        fi
+    } > "$report"
+    ls -t "$REPORTS_DIR"/*.txt 2>/dev/null | tail -n +$((REPORTS_KEPT + 1)) \
+        | while IFS= read -r i; do rm -f "$i"; done || true
+    sed 's/^/   /' <<<"$summary" >&2
+    printf '   Details:      %s\n' "$(short_path "$report")" >&2
+}
+
 
 # A saved .swift file InjectionNext has no compile command for can't be injected:
 # a new or renamed file, or a file of a framework whose last build was ⌘R's.
@@ -1122,22 +1206,28 @@ restart_for_new_files() {
             # A framework another scheme builds: build that scheme (no restart),
             # then touch the file so InjectionNext tries again (D28)
             REBUILT_FOR+="$f"$'\n'
-            if build_other_schemes "$(other_scheme_target "$f")	$f"; then
-                wait_for_command "$f"
+            if build_other_schemes "$(other_scheme_target "$f")	$f" && wait_for_command "$f"; then
                 resave "$f"
+            else
+                explain_no_command "$f" "nothing; save again or press r"
             fi
         elif grep -Fxq -- "$f" <<<"$NOT_IN_TARGET"; then
             err "$name isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If you just added it to a target, press r."
+            explain_no_command "$f" "nothing (not compiled by scheme $SCHEME_NAME)"
         elif grep -Fxq -- "$f" <<<"$WMO_FILES"; then
             err "$name is compiled whole-module, so it can't be hot reloaded (see the warning at start-up). Press r to rebuild and relaunch with the change."
         elif grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
             err "$name still has no compile command InjectionNext can use after a rebuild, so it can't be hot reloaded. Press r to rebuild and relaunch with the change."
+            explain_no_command "$f" "nothing (already rebuilt once for it)"
         else
             restart+="$f"$'\n'
         fi
     done <<<"$files"
     [[ -n "$restart" ]] || return 0
     log "No compile command yet for $(sed '/^$/d; s#.*/##' <<<"$restart" | paste -sd, - | sed 's/,/, /g') (new or renamed, or last built by ⌘R). Rebuilding and restarting…"
+    while IFS= read -r f; do
+        if [[ -n "$f" ]]; then explain_no_command "$f" "rebuild scheme $SCHEME_NAME and restart the app"; fi
+    done <<<"$restart"
     REBUILT_FOR+="$restart"
     restart_app || return 0
     while IFS= read -r f; do
@@ -1145,6 +1235,7 @@ restart_for_new_files() {
         if ! in_build "$f"; then
             NOT_IN_TARGET+="$f"$'\n'
             err "$(basename "$f") isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. If it should be, add it to a target in Xcode, then press r."
+            explain_no_command "$f" "nothing (the rebuild didn't compile it)"
         fi
     done <<<"$restart"
 }

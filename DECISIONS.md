@@ -538,3 +538,13 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Taking every target with no compile commands**: test targets and other apps would be built at every start-up.
   - **Reading the app binary's symbols (`nm`) to see which modules are linked in**: slow on a big app, and Xcode 16+ debug builds put the app's code in `<App>.debug.dylib`; imports answer the same question from the sources.
 - **Consequences.** A module that's only reached through a bridging header or `dlopen` isn't found this way (Swift files only). Builds under hotreload-ios don't use Xcode's compilation cache, so a project that relies on it compiles more on the first build.
+
+## D30. Explain every fallback for a file with no compile command
+**Date:** 2026-12-13 (1.2.10)
+- **Context.** Several reports from the affected app were only "it still quits and rebuilds". Every round needed a reproduction guess (D25–D29), because the terminal didn't say why InjectionNext had no command for the file, and the user can't share the app.
+- **Decision.** Whenever a save falls back (rebuild and restart, `isn't compiled by scheme`, `still has no compile command`, or a failed build of the framework's own scheme), `explain_no_command` prints a short block under the line and saves a report (`reports/<time>-nocommand-<file>.txt`, among the newest 20 reports):
+  - `File`, `Target` (whose file list has the file, and its module; or none), `App's build` (whether the app's build log names that target), `Used by app` (embedded, imported, or no), `Own scheme` (`scheme_for_target`), `Build logs` (how many; commands with `-primary-file` for the file, commands naming it, the module's cached and whole-module commands), `Next` (what the script does now).
+  - The report adds the tool and Xcode versions, the file lists that have the file, the targets in the app's build log, `other_scheme_lists`, and the first commands naming the file or its module (cut to 600 characters).
+  - `wait_for_command` now says when no log has the command 15 s after the scheme's build, and the file then gets the block instead of a silent retry.
+- **Rejected.** Printing only with `-v`: the user runs without it and reports what they see. Sending the report anywhere: it stays on the Mac (the user decides what to share; paths and target names may be confidential).
+- **Consequences.** Each fallback costs a scan of the build logs (as `check_compile_commands` does). The report names the project's targets and paths, so it is for the user to read before sharing.

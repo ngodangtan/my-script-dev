@@ -110,6 +110,7 @@ While it runs, press **`r`** to restart the app or **`q`** (or Ctrl-C) to stop. 
   | `▸ No compile command yet for X.swift (new or renamed, or last built by ⌘R). Rebuilding and restarting…` | InjectionNext found no compile command for the file, so the script rebuilds once for you (see "New and renamed files" below). |
   | `✗ X.swift isn't compiled by scheme MyApp…` | The rebuild didn't compile the file (e.g. a test file). Saving it again only prints this line. |
   | `✗ X.swift still has no compile command InjectionNext can use after a rebuild…` | One rebuild didn't help. Press `r` to see the change. |
+  | `File: … Target: … App's build: … Used by app: … Own scheme: … Build logs: … Next: …` (after any of the three lines above) | Why InjectionNext has no command for the file, and what the script does next. The `Details:` file under `~/Library/Caches/InjectionNext-cli/reports/` has the file lists, the targets in the app's build and the matching compile commands. Send it when you ask for help. |
   | `✗ MyKit still compile whole-module (SWIFT_OPTIMIZATION_LEVEL = -Owholemodule…` | That target's files can't be hot reloaded; press `r` after saving one. See section 7. |
   | `🔥 AutoReload: X is a SwiftUI screen; …` | See "SwiftUI screens" in section 5. |
 

@@ -36,7 +36,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of other workspace projects and local Swift packages hot reload on the first save (D27) | ✅ Tested on a ShopRx copy (1.2.7) |
 | Files of a framework another scheme builds hot reload (D28) | ✅ Tested in the ShopRx project (1.2.8); ⏳ to be confirmed on the affected app |
 | Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
-| Version | **1.2.9** (`hotreload-ios --version`; D19) |
+| Each fallback for a file with no compile command says why and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.10) |
+| Version | **1.2.10** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -605,6 +606,19 @@ Not tested: the affected app with 1.2.5.
 | Embedded dynamic framework (the 1.2.8 case) | ✅ | ✅ injected 0.4s, 0.3s |
 | Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ (`Review.swift` 0.5s, `HomeViewModel.swift` 1.7s, `r`, `launch`) |
 | `bash -n`, `perl -c` | | ✅ |
+
+## 2026-12-13: Say why a save has no compile command (1.2.10, D30)
+- **Request:** more logging when a save quits and rebuilds the app, so a report from the affected app shows the cause.
+- **Change:** see D30 (`explain_no_command` after every fallback: a `File / Target / App's build / Used by app / Own scheme / Build logs / Next` block and a `reports/*-nocommand-*.txt` file; `wait_for_command` says when it gives up).
+- Version 1.2.10 (fix; no command, option, variable or key changed).
+
+| Test (ShopRx project, `ShopKit` static, app scheme with Find Implicit Dependencies off) | Result |
+|---|---|
+| `ShopKit.xcscheme` removed, save `ShopKitTheme.swift` | ✅ `✗ ShopKit is used by the app, but … no scheme … does`, then the block: `Target: ShopKit`, `App's build: doesn't compile ShopKit`, `Used by app: imported by a file the app's build compiles`, `Own scheme: none found`, `Next: nothing`; report saved |
+| Build logs deleted after start-up, save `HomeViewModel.swift` (app file) | ✅ `▸ No compile command yet … Rebuilding and restarting…`, then the block (`Next: rebuild scheme ShopRx-SIT and restart the app`); after the restart the next save injected |
+| Block offline for an app file and a framework file | ✅ app file: `it's the app's own module`, `ShopRx-SIT builds it` (first run showed `Used by app: no` and another app scheme; fixed) |
+| Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | ✅ (`Review.swift` 0.7s, `HomeViewModel.swift` 2.1s) |
+| `bash -n`, `perl -c` | ✅ |
 
 ## Known limitations
 
