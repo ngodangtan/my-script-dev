@@ -37,7 +37,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Files of a framework another scheme builds hot reload (D28) | ✅ Tested in the ShopRx project (1.2.8); ⏳ to be confirmed on the affected app |
 | Files of a static framework, or one compiled with compilation caching, that another scheme builds hot reload (D29) | ✅ Tested in the ShopRx project (1.2.9); ⏳ to be confirmed on the affected app |
 | Each fallback for a file with no compile command gives the root cause and the fix, and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.11) |
-| Version | **1.2.11** (`hotreload-ios --version`; D19) |
+| Files keep their compile command after xcodebuild prunes old logs; a missing one is built and injected without a restart (D31) | ✅ Tested in the ShopRx project (1.2.12); ⏳ to be confirmed on the affected app |
+| Version | **1.2.12** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -631,6 +632,22 @@ Not tested: the affected app with 1.2.5.
 | Live, ShopRx (`ShopKit` static, its scheme removed, logs deleted after start-up): save `ShopKitTheme.swift` | ✅ `Cause: The app uses target ShopKit (imported by a file the app's build compiles), but scheme ShopRx-SIT doesn't build it and no scheme in the project folder does…` |
 | Same, save `HomeViewModel.swift` | ✅ `Cause: There are no build logs in …`, `Now: rebuild scheme ShopRx-SIT and restart the app`; the next save injected |
 | `bash -n`, `perl -c` | ✅ |
+
+## 2026-12-13: Keep compile commands when xcodebuild prunes logs; hot reload instead of restarting (1.2.12, D31)
+- **Report:** on the affected app with 1.2.11, a save rebuilt and relaunched the app with `Cause: Scheme X compiles target Y, but no build log has a command for Z.swift…`; the user wants it hot reloaded.
+- **Found:** xcodebuild keeps only the newest 6 build logs of a project (measured: 3, 4, 5, 6, 6 logs after successive builds; `LogStoreManifest.plist` lists them), so the log with a file's command is deleted after 6 more builds. Seen at ShopRx's start-up too: `Recompiling 1 file(s)`, then `Still no compile command for 80 file(s)`.
+- **Change:** see D31 (`archive_commands` after every build into `Logs/Build/hotreload-ios-commands.xcactivitylog`; a file of a target the app's build compiles with no command is built without restarting and resaved; `has_command`; the cause text names log pruning).
+- Version 1.2.12 (fix; no command, option, variable or key changed).
+
+| Test (ShopRx project, `ShopKit` in the app's build) | 1.2.11 | 1.2.12 |
+|---|---|---|
+| A file Xcode didn't write in `Logs/Build`, after 7 builds | | ✅ still there (xcodebuild prunes only its own logs) |
+| Archive from ShopRx's logs | | ✅ 83 files in 13 lines, 0.1 s |
+| Start hotreload-ios, then 7 more builds (logs pruned), save `HomeViewModel.swift` | ❌ `Rebuilding and restarting…` (the user's symptom) | ✅ injected 1.8s, no build |
+| Same, then save `ShopKitTheme.swift` | ✅ (its command came back with the restart's rebuild) | ✅ injected 0.3s |
+| All build logs deleted while running, save `HomeViewModel.swift`, then `ShopKitTheme.swift` | | ✅ `Building ShopRx-SIT without restarting…`, then injected (2.8s, 0.3s); no restart |
+| Regression on a copy of the original ShopRx: `struct` and `final class` edits, `r`, `launch` | | ✅ (`Review.swift` 0.6s, `HomeViewModel.swift` 1.7s) |
+| `bash -n`, `perl -c` | | ✅ |
 
 ## Known limitations
 

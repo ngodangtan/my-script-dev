@@ -40,7 +40,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.2.11"
+TOOL_VERSION="1.2.12"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -696,10 +696,39 @@ xcodebuild_run() {
                 SWIFT_COMPILATION_MODE=singlefile SWIFT_WHOLE_MODULE_OPTIMIZATION=NO
                 COMPILATION_CACHE_ENABLE_CACHING=NO
                 'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable -Xlinker -no_deduplicate')
+    local status=0
     if command -v xcbeautify >/dev/null; then
-        xcodebuild "${args[@]}" build | xcbeautify --quieter
+        xcodebuild "${args[@]}" build | xcbeautify --quieter || status=$?
     else
-        xcodebuild "${args[@]}" build -quiet
+        xcodebuild "${args[@]}" build -quiet || status=$?
+    fi
+    archive_commands
+    return "$status"
+}
+
+# xcodebuild keeps only the newest few build logs of a project (6 with Xcode 27)
+# and deletes older ones, and with them the compile commands of every file
+# that hasn't been recompiled since. Keep each file's newest -primary-file
+# command in a log of our own in the same folder, which xcodebuild leaves
+# alone and InjectionNext reads like the others. Its date is set far back so
+# InjectionNext (newest log first) only gets to it when the real logs have
+# nothing (D31).
+COMMANDS_ARCHIVE_NAME="hotreload-ios-commands.xcactivitylog"
+archive_commands() {
+    local archive="$LOGS_DIR/$COMMANDS_ARCHIVE_NAME" tmp f
+    [[ -n "$LOGS_DIR" && -d "$LOGS_DIR" ]] || return 0
+    tmp="$(mktemp "$LOGS_DIR/.hotreload-ios-commands.XXXXXX")" || return 0
+    if {
+        { ls -t "$LOGS_DIR"/*.xcactivitylog 2>/dev/null || true; } | { grep -Fv "/$COMMANDS_ARCHIVE_NAME" || true; } \
+            | while IFS= read -r f; do gunzip -c "$f" 2>/dev/null | tr '\r' '\n' || true; done
+        if [[ -f "$archive" ]]; then gunzip -c "$archive" 2>/dev/null || true; fi
+    } | perl -ne 'next unless /swift-frontend -frontend/ && / -primary-file / && !m{llvmcas://|builtin-ScanDependencies};
+                  my $new = 0; while (/ -primary-file ((?:[^ \\]|\\.)+)/g) { $new = 1 unless $seen{$1}++ }
+                  print if $new' | gzip > "$tmp" \
+       && mv -f "$tmp" "$archive"; then
+        chmod 644 "$archive"; touch -t 200001010000 "$archive"
+    else
+        rm -f "$tmp"
     fi
 }
 
@@ -1070,13 +1099,26 @@ in_build() {
     # next sed fail on the closed pipe and turn a match into "no".
     while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
 }
+# Whether a build log has a -primary-file command for $1 (paths unescaped, so
+# any character Xcode escapes matches)
+has_command() {
+    frontend_commands | grep -avF 'llvmcas://' | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
+        | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | grep -Fx -- "$1" >/dev/null
+}
+# Whether $1 is in the file list of a target the app's build compiles
+in_built_target() {
+    local lists list
+    lists="$(all_file_lists)"
+    [[ -n "$lists" ]] || return 1
+    while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
+}
 
 # Waits (up to 15 s) until a build log has a command with $1 as -primary-file:
 # xcodebuild can exit before Xcode has written the build's log.
 wait_for_command() {
-    local escaped="${1// /\\ }" i
+    local i
     for ((i = 0; i < 30; i++)); do
-        if [[ "$(frontend_commands | grep -aFc -- "-primary-file $escaped " || true)" -gt 0 ]]; then return 0; fi
+        if has_command "$1"; then return 0; fi
         sleep 0.5
     done
     err "No build log has a -primary-file command for $(basename "$1") 15 s after the build."
@@ -1120,8 +1162,9 @@ explain_no_command() {
     built_targets
     commands="$(frontend_commands)"
     logs="$(compgen -G "$LOGS_DIR/*.xcactivitylog" | grep -c . || true)"
-    primary="$(grep -aFc -- "-primary-file $esc " <<<"$commands" || true)"
-    usable="$(grep -aF -- "-primary-file $esc " <<<"$commands" | grep -avc 'llvmcas://' || true)"
+    primary="$(grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' <<<"$commands" \
+               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | grep -Fxc -- "$f" || true)"
+    usable=0; if has_command "$f"; then usable=1; fi
     named="$(grep -aFc -- "$esc" <<<"$commands" || true)"
     if [[ -n "$module" ]]; then
         cached="$(grep -aF -- " -module-name $module " <<<"$commands" | grep -ac -- '-cache-compile-job' || true)"
@@ -1175,8 +1218,8 @@ explain_no_command() {
         cause="There are no build logs in $(short_path "$LOGS_DIR") (deleted, or cleaned by Xcode), so InjectionNext has no compile commands at all."
         fix="A rebuild writes them again (press r if it doesn't happen by itself)."
     else
-        cause="Scheme $SCHEME_NAME compiles target $target, but no build log has a command for $name: it is new or renamed since the last build, or it was last compiled by Xcode (⌘R doesn't log commands)."
-        fix="A rebuild with hotreload-ios fixes it (press r if it doesn't happen by itself)."
+        cause="Scheme $SCHEME_NAME compiles target $target, but no build log has a command for $name: xcodebuild keeps only its newest few build logs and deleted the one that compiled it, or it was last compiled by Xcode (⌘R doesn't log commands), or it is new."
+        fix="A build with hotreload-ios's flags fixes it (it runs by itself; press r if it doesn't)."
     fi
     summary="Cause:        $cause"$'\n'"Fix:          $fix"$'\n'"Now:          $next"
     mkdir -p "$REPORTS_DIR"
@@ -1230,7 +1273,7 @@ explain_no_command() {
 restart_for_new_files() {
     [[ -s "$NEW_FILES" ]] || return 0
     sleep 1   # Xcode may still be writing the project file; renames save several files
-    local files f restart="" name
+    local files f restart="" inject="" name
     files="$(sort -u "$NEW_FILES")"
     rm -f "$NEW_FILES"
     while IFS= read -r f; do
@@ -1255,10 +1298,29 @@ restart_for_new_files() {
         elif grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
             err "$name still has no compile command InjectionNext can use after a rebuild, so it can't be hot reloaded. Press r to rebuild and relaunch with the change."
             explain_no_command "$f" "nothing (already rebuilt once for it)"
+        elif in_built_target "$f"; then
+            inject+="$f"$'\n'   # a file the app's build already compiles: no restart needed (D31)
         else
             restart+="$f"$'\n'
         fi
     done <<<"$files"
+    if [[ -n "$inject" ]]; then
+        REBUILT_FOR+="$inject"
+        log "No compile command for $(sed '/^$/d; s#.*/##' <<<"$inject" | paste -sd, - | sed 's/,/, /g') in the build logs (last compiled by Xcode, or new to the logs). Building $SCHEME_NAME without restarting, then hot reloading…"
+        while IFS= read -r f; do if [[ -n "$f" ]]; then touch "$f"; fi; done <<<"$inject"
+        if xcodebuild_run; then
+            while IFS= read -r f; do
+                [[ -n "$f" ]] || continue
+                if wait_for_command "$f"; then
+                    resave "$f"
+                else
+                    explain_no_command "$f" "nothing; press r to rebuild and relaunch with the change"
+                fi
+            done <<<"$inject"
+        else
+            err "The build failed (see above). Fix it and save again, or press r."
+        fi
+    fi
     [[ -n "$restart" ]] || return 0
     log "No compile command yet for $(sed '/^$/d; s#.*/##' <<<"$restart" | paste -sd, - | sed 's/,/, /g') (new or renamed, or last built by ⌘R). Rebuilding and restarting…"
     while IFS= read -r f; do
