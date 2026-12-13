@@ -39,7 +39,8 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | Each fallback for a file with no compile command gives the root cause and the fix, and saves a report (D30) | ✅ Tested in the ShopRx project (1.2.11) |
 | Files keep their compile command after xcodebuild prunes old logs; a missing one is built and injected without a restart (D31) | ✅ Tested in the ShopRx project (1.2.12); ⏳ to be confirmed on the affected app |
 | `hotreload-ios version` says which copy runs and whether GitHub has a newer version (D32) | ✅ Tested in a throwaway clone (1.3.0) |
-| Version | **1.3.0** (`hotreload-ios --version`; D19) |
+| After an injection, the screen on top gets new view properties before it is rebuilt; its layout stays intact and changed initial values show (D33) | ✅ Tested on a copy of the ShopRx project (1.3.1) |
+| Version | **1.3.1** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -669,6 +670,23 @@ Not tested: the affected app with 1.2.5.
 | A copy that isn't a git clone | ✅ `can't check: … isn't a git clone` |
 | This repo (other branch) | ✅ extra line `main: origin/main has 1.2.0` |
 | `--version`, `-V` | ✅ one line, no network |
+
+## 2026-12-13: Recreate a screen's view properties before rebuilding it (1.3.1, D33)
+
+- **Report:** in the ShopRx project, changing `private let loginButton = PrimaryButton(title: "Sign In")` to `"Sign In Test"` in the login screen (a UIKit `BaseViewController` subclass in a framework) broke the screen after the injection: stretched logo, fields and buttons overlapping at the top, no title, and still "Sign In".
+- **Cause:** AutoReload ran `viewDidLoad()` again on the same stored views; the scroll view still held the previous content stack and constraints, so two layouts fought, and a stored property's initial value never runs again (D33).
+- **Fix:** AutoReload gives each view property with an initial value a new instance (its Swift property initializer from the newest loaded image, matched by demangled name) before `viewDidLoad()`.
+- **Tests** on a copy of the ShopRx project (`~/hotreload-selftest-ui`, new simulator, both deleted afterwards), screenshots after each save:
+
+| Test | 1.3.0 helper | 1.3.1 helper |
+|---|---|---|
+| Login screen: `"Sign In"` → `"Sign In Test"` | ❌ the broken screen from the report, still "Sign In" | ✅ layout intact, button says "Sign In Test" (8 view properties recreated) |
+| Same screen, second edit → `"Sign In Again"` | ❌ broken | ✅ layout intact, "Sign In Again" |
+| First try of the fix (mangled prefix built from the class name) | | ❌ 0 properties recreated: mangled names shorten repeated words; fixed by matching demangled names |
+| Home screen (signed in): `BadgeButton(symbol: "cart")` → `"bag"` | | ✅ icon changes, layout intact (2 view properties recreated; the `lazy` collection view kept) |
+| Home screen: struct method (`Review.swift`), then final-class extension (`HomeViewModel.swift`) | | ✅ both injected, layout intact |
+| `r` restart | | ✅ |
+| `bash -n`, `perl -c`, helper builds with `-Werror -Wall` | | ✅ |
 
 ## Known limitations
 

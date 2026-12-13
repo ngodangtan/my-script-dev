@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.3.0"
+TOOL_VERSION="1.3.1"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }

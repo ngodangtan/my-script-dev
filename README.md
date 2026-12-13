@@ -68,7 +68,7 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionNext's become one status line per save; also makes InjectionNext's ignored first change so your first save works |
 | [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionNext's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
-| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
+| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift), recreates the screen's view properties and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |

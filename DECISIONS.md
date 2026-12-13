@@ -576,3 +576,18 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Pulling automatically**: it would change the tool under a running session and could clobber local commits.
   - **Comparing with GitHub's API or release tags**: the repository has no releases, and the clone's own `origin` covers private forks and other hosts without extra setup.
 - **Consequences.** New behaviour of an existing command, so a minor version (1.3.0, D19). `version` needs network access to say more than the local facts; without it, it says so.
+
+## D33. Recreate a screen's view properties before rebuilding it
+**Date:** 2026-12-13 (1.3.1)
+- **Context.** Changing `private let loginButton = PrimaryButton(title: "Sign In")` to `"Sign In Test"` in a UIKit login screen broke the screen after the injection: the logo stretched, the fields and buttons overlapped at the top, the title label disappeared, and the button still said "Sign In". The same happened on every save while that screen was on top.
+- **Found** (reproduced in a copy of the ShopRx project, screenshots before and after): AutoReload (D7) removed the root view's subviews and ran `viewDidLoad()` again on the **same** view controller, whose views are stored properties. The scroll view kept its old content stack inside it (with the old header and logo, and their constraints); `setupUI()` then added a second stack next to it, moving the stored fields into it, so two layouts fought. A stored property's initial value only runs when the screen is created, so the new title never applied.
+- **Decision.** Before `viewDidLoad()`, `ARRefreshViewProperties` gives every stored property of the view controller and its Swift superclasses that holds a view and has an initial value a new instance:
+  - Swift emits each initial value as a function, "variable initialization expression of `Module.Class.(name in _HASH)`" (mangled `…vpfi`). The helper reads the symbol tables of the loaded images, newest first (the injected dylib before the original), keeps the `…Cvpfi` / `…CSgvpfi` ones (a class or optional-class value: a single object pointer), and matches them by **demangled** name (`swift_demangle`): mangled names shorten repeated words (`LoginViewController` in `LoginKit` is `0A14ViewController`), so a prefix built from the class name doesn't match. Images in the shared cache are skipped.
+  - For each match it finds the ivar by name (`class_copyIvarList`), and only if the current value is a `UIView` calls the initializer (+1 result), removes the old view from its superview, stores the new one and releases the old.
+  - The `🔥 AutoReload: reloaded X (N view properties recreated, …)` line says how many.
+- **Rejected.**
+  - **Removing every subview recursively**: custom views (`FormTextField`, `PrimaryButton`) build their own subviews in `init`, which wouldn't run again.
+  - **Creating a new view controller**: its `init` arguments (a view model, a coordinator) aren't known.
+  - **Re-running every property initializer**: relays, view models and caches would lose their state and their subscribers; only views are rebuilt by `viewDidLoad()` anyway.
+  - **Building the mangled prefix from the class name**: misses every property because of word substitutions (found in testing: 0 properties recreated).
+- **Consequences.** Views assigned in `init` or in a `lazy var` keep their instance (and any layout added to them before). Properties that aren't views keep their value. A changed initial value of a view property now shows on the screen on top after the save.
