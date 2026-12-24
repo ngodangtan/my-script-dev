@@ -667,3 +667,53 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **A test framework (bats, shunit2):** another thing to install; a 20-line harness does the job.
   - **Live tests in the suite:** they need a project, a new simulator and minutes per run; they stay manual (D11).
 - **Consequences.** Run `tests/run.sh` before every change. When InjectionNext's wording changes, add its new lines to the `log-filter.pl` cases. Live testing (D11) still covers what needs a simulator.
+
+## D41. Launch arguments and environment for the app
+**Date:** 2026-12-24 (1.6.0)
+- **Context.** There was no way to launch the app with arguments or variables, as the scheme editor's Arguments tab does under ⌘R. Apps use them for feature flags, a staging server, `-FIRDebugEnabled` or skipping onboarding.
+- **Decision.**
+  - Everything after `--` becomes the app's launch arguments. Without `--`, `APP_ARGS` (environment, then `.hotreload-ios`) is split into words by Python's `shlex`: quotes group words, nothing is expanded or run. A bare `--` means none, overriding `APP_ARGS`.
+  - `-e/--env KEY=VALUE` (repeatable) and `.hotreload-ios` lines `APP_ENV_<KEY>=value` set variables. They are passed with `env SIMCTL_CHILD_KEY=value xcrun simctl launch …`; `--env` comes later, so it wins for the same key. Exported `SIMCTL_CHILD_*` variables already reached the app and still do.
+  - Keys must be `[A-Za-z_][A-Za-z0-9_]*`. `DYLD_*`, `INJECTION_*` and `HOTRELOAD_*` are refused, because the script sets them.
+  - At start, the arguments are printed, and for variables only their names, since values may be secrets.
+- **Rejected.**
+  - **Splitting `APP_ARGS` on spaces:** an argument with a space (`-Title "Two words"`) couldn't be given.
+  - **`eval` to split:** it would run code from `.hotreload-ios`, which is read as data (no shell code is run).
+  - **Letting `--env` override the script's own variables:** a typo in `DYLD_INSERT_LIBRARIES` would silently turn hot reload off.
+- **Consequences.** They apply to every launch: the first one, `r`, crash restarts and new-file restarts.
+
+## D42. A start link opened from inside the app
+**Date:** 2026-12-24 (1.6.0)
+- **Context.** After every restart the app opens on its first screen, so you navigate back by hand. Many apps have deep links that could take you straight there. Keeping the screen across a restart otherwise needs code in the app (an open item).
+- **Decision.** `--open-url URL`, `OPEN_URL` or `.hotreload-ios`'s `OPEN_URL=` (it must start with a scheme) is passed to the app as `HOTRELOAD_OPEN_URL`. AutoReload observes `UIApplicationDidBecomeActiveNotification` once, then calls `-[UIApplication openURL:options:completionHandler:]` and prints `🔥 AutoReload: opened …` or `couldn't open …: <why>`. `log-filter.pl` shows those as `🔗 Opened …` or a red `❌ Couldn't open …`. `https` links get `UIApplicationOpenURLOptionUniversalLinksOnly`, so they never go to Safari.
+- **Rejected.**
+  - **`xcrun simctl openurl` from the script** (built first, timed by an "app is active" line AutoReload printed): iOS 26 shows an "Open in "ShopRx"?" alert for a custom scheme sent this way, so the link waits for a tap on every launch. From inside the app, iOS doesn't ask.
+  - **Opening it right after `simctl launch`:** the app may not have its window or router yet, and the link would be lost.
+  - **Calling the scene delegate's `scene(_:openURLContexts:)` directly:** `UIOpenURLContext` can't be created with public API, and apps without scenes use another method.
+- **Consequences.** The link is opened after every launch. It needs the scheme in the app's `CFBundleURLTypes`; a universal link only works when associated domains do in the Simulator. If the app routes links only after something asynchronous, like a login, it's up to the app whether the link still lands.
+
+## D43. Simulators by name, created when missing
+**Date:** 2026-12-24 (1.6.0)
+- **Context.** `--sim`/`SIM_ID` took only a UDID. A UDID is different on every Mac, so a shared `.hotreload-ios` couldn't name a simulator, and finding one meant `xcrun simctl list`.
+- **Decision.**
+  - A value that isn't UDID-shaped is a name. `match_simulator` (Python over `xcrun simctl list -j`) compares it with available iOS simulators, ignoring case and extra spaces. An optional `(iOS x.y)` or `(x.y)` suffix picks the iOS version by prefix. If nothing matches that way, the whole text is tried as a name, so a simulator called `Test (2)` still works.
+  - Among several matches: a booted one first, then the newest iOS, then the most recently used. The script says how many matched and how to pick another.
+  - When no simulator has the name but a device type does, it creates one with `xcrun simctl create`. The runtime is the newest iOS that lists that device type, or the version given; when two runtimes have the same version, the general one (more device types) wins. The script prints the new UDID and the command to delete it.
+  - Otherwise it stops. If the name exists with other iOS versions, it lists them; if not, it suggests up to three close names (`difflib`).
+- **Rejected.**
+  - **A new `SIMULATOR` key next to `SIM_ID`:** two keys for one setting. `SIM_ID` takes either form.
+  - **Asking before creating:** naming a device type in `--sim` is the request, the creation is announced, and the deletion command is printed.
+  - **Picking the most recently used among several matches:** it differs from Mac to Mac; the newest iOS is predictable for a team.
+- **Consequences.** UDIDs still work unchanged. Unavailable runtimes (for example a runtime whose disk image isn't mounted) and other platforms are skipped.
+
+## D44. A terminal that closes without a SIGHUP stops the session
+**Date:** 2026-12-24 (1.6.0)
+- **Context.** In a live test, `expect` timed out and exited. The session's terminal closed, but no SIGHUP reached the script. `read -rsn1 -t 1` then failed at once on every call (end of input), and `|| true` hid it. `watch_app` spun at 100% CPU for minutes. When stopped with SIGTERM, the real session also left its `prime/` files behind.
+- **Decision.**
+  - bash 3.2 returns 1 both for a timeout and for the end of input (bash 4+ returns more than 128 for a timeout), and `-t 0`, `stty` and `/dev/tty` all still work on the hung-up terminal. So `watch_app` tells them apart by time: five failed reads within the same second of `SECONDS` can only be end of input (a timeout takes a second), and it calls `quit`.
+  - `quit` ignores errors writing its "Stopping" line.
+  - `cleanup` turns off `errexit`, so each of its steps runs even if one fails.
+- **Rejected.**
+  - **Checking the read status for > 128:** wrong on bash 3.2. The first version did this and quit a second after every launch; the live test caught it.
+  - **Checking the terminal (`-t 0`, `stty -g`, `: </dev/tty`):** all three still succeed after the close (measured).
+- **Consequences.** `tests/run.sh` drives `watch_app` through `expect` both ways, with a `sleep` standing in for the app. With the terminal closed, the session must stop by itself, stop the app and remove its files. With the terminal open, it must keep running and quit on `q`. Both checks fail against the broken versions (measured).

@@ -198,6 +198,12 @@ sub handle {
     elsif ($line =~ /^🔥 AutoReload helper loaded/) {
         # Noise.
     }
+    elsif ($line =~ /^🔥 AutoReload: opened (.+)$/) {
+        out "🔗 Opened $1";                       # OPEN_URL (D42)
+    }
+    elsif ($line =~ /^🔥 AutoReload: (couldn't open .+)$/) {
+        out "$RED❌ \u$1$OFF";
+    }
     elsif ($line =~ /^🔥 AutoReload:/) {
         finish();      # e.g. "is a SwiftUI screen": show it after the status line
         pass $line;

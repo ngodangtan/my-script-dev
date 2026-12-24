@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.5.1"
+TOOL_VERSION="1.6.0"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -52,7 +52,7 @@ usage() {
     cat <<'EOF'
 hot reload an iOS app in the Simulator with InjectionNext (no project changes)
 
-Usage:  hotreload-ios [run|launch|setup|uninstall|version] [options]
+Usage:  hotreload-ios [run|launch|setup|uninstall|version] [options] [-- app arguments]
 
 Commands:
   run       (default) build, install and launch with hot reload
@@ -67,7 +67,11 @@ Commands:
 Options:
   -p, --project PATH        project folder, .xcodeproj or .xcworkspace (default: current folder or a parent)
   -s, --scheme NAME         scheme to build (default: the only scheme, or ask)
-      --sim UDID            simulator to run on (default: the open one, or ask)
+      --sim NAME|UDID       simulator to run on, e.g. "iPhone 17 Pro" or "iPhone 17 Pro (iOS 26.5)"
+                            (default: the open one, or ask); a device type with no simulator yet is created
+      --open-url URL        open this link in the app each time it has launched (e.g. myapp://cart)
+  -e, --env KEY=VALUE       set an environment variable in the app (repeatable)
+  -- ARGS…                  launch arguments for the app (e.g. -- -FeatureX YES)
   -c, --configuration NAME  build configuration (default: the one the scheme's Run action uses)
   -v, --verbose             also show InjectionNext's raw log lines
       --all                 with uninstall: also delete the tool folder
@@ -78,16 +82,20 @@ Options:
 While it runs:  r = restart app (rebuild changed files)   q = quit
 Saving a new or renamed .swift file rebuilds and relaunches the app by itself (AUTO_RESTART=0 turns that off).
 
-Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, AUTO_RESTART, CRASH_WINDOW, INJECTION_APP, INJECTION_VERSION,
+Environment variables: SCHEME, SIM_ID, CONFIGURATION, VERBOSE, AUTO_RESTART, OPEN_URL, APP_ARGS, CRASH_WINDOW,
+  INJECTION_APP, INJECTION_VERSION, SIMCTL_CHILD_<KEY> (passed to the app as <KEY>),
   HOTRELOAD_NETWORK_GUARD=0 (let InjectionNext use the network),
   HOTRELOAD_HIDE_XCTEST=0 (let the app see XCTest, which InjectionNext loads), HOTRELOAD_SKIP_VERIFY=1 (skip the file check).
 Project defaults: a `.hotreload-ios` file in the project folder with lines like
   SCHEME=MyApp
   CONTAINER=MyApp.xcworkspace
-  SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
+  SIM_ID=iPhone 17 Pro                      (a name or a UDID)
   CONFIGURATION=Debug-Staging
   VERBOSE=1
   AUTO_RESTART=0
+  OPEN_URL=myapp://cart
+  APP_ARGS=-FeatureX YES -Title "Two words"
+  APP_ENV_API_URL=https://staging.example.com   (the app gets API_URL)
 EOF
 }
 
@@ -107,14 +115,18 @@ TOOL_DIR="$(resolve_dir "${BASH_SOURCE[0]}")"
 
 COMMAND="run"
 ARG_PROJECT="" ARG_SCHEME="" ARG_SIM="" ARG_CONFIGURATION=""
-ARG_ALL=0 ARG_YES=0 ARG_VERBOSE=""
+ARG_ALL=0 ARG_YES=0 ARG_VERBOSE="" ARG_OPEN_URL=""
+ARG_ENV=() ARG_APP_ARGS=() ARG_APP_ARGS_GIVEN=0
 while (( $# )); do
     case "$1" in
         run|launch|setup|uninstall|version) COMMAND="$1" ;;
         -V|--version)       COMMAND="version-line" ;;
         -p|--project)       ARG_PROJECT="${2:?--project needs a path}"; shift ;;
         -s|--scheme)        ARG_SCHEME="${2:?--scheme needs a name}"; shift ;;
-        --sim)              ARG_SIM="${2:?--sim needs a simulator UDID}"; shift ;;
+        --sim)              ARG_SIM="${2:?--sim needs a simulator name or UDID}"; shift ;;
+        --open-url)         ARG_OPEN_URL="${2:?--open-url needs a URL}"; shift ;;
+        -e|--env)           ARG_ENV+=("${2:?--env needs KEY=VALUE}"); shift ;;
+        --)                 shift; ARG_APP_ARGS=("$@"); ARG_APP_ARGS_GIVEN=1; break ;;
         -c|--configuration) ARG_CONFIGURATION="${2:?--configuration needs a name}"; shift ;;
         -v|--verbose)       ARG_VERBOSE=1 ;;
         --all)              ARG_ALL=1 ;;
@@ -349,6 +361,7 @@ ensure_helper() {
 
 PROJECT_DIR="" CONTAINER="" CONTAINER_ARGS=() SCHEME_NAME="" CONFIG_NAME=""
 FILE_SCHEME="" FILE_CONTAINER="" FILE_SIM_ID="" FILE_CONFIGURATION="" FILE_VERBOSE="" FILE_AUTO_RESTART=""
+FILE_OPEN_URL="" FILE_APP_ARGS="" FILE_APP_ENV=()
 
 # Finds the folder holding the .xcworkspace / .xcodeproj: --project, else the
 # current folder or the nearest parent that has one.
@@ -373,7 +386,7 @@ find_project_dir() {
 
 # Reads KEY=VALUE lines from <project>/.hotreload-ios (no shell code is run).
 load_project_file() {
-    local file="$PROJECT_DIR/.hotreload-ios" key value
+    local file="$PROJECT_DIR/.hotreload-ios" key value raw
     if [[ ! -f "$file" && -f "$PROJECT_DIR/.hotreload" ]]; then
         file="$PROJECT_DIR/.hotreload"   # name used before the rename
         err "Reading $file. Rename it to .hotreload-ios; the old name will stop working in a later version."
@@ -382,6 +395,7 @@ load_project_file() {
     while IFS='=' read -r key value || [[ -n "$key" ]]; do
         key="$(tr -d '[:space:]' <<<"$key")"
         value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        raw="$value"   # APP_ARGS keeps its quotes: they group words
         value="${value%\"}"; value="${value#\"}"
         case "$key" in
             SCHEME)        FILE_SCHEME="$value" ;;
@@ -390,6 +404,9 @@ load_project_file() {
             CONFIGURATION) FILE_CONFIGURATION="$value" ;;
             VERBOSE)       FILE_VERBOSE="$value" ;;
             AUTO_RESTART)  FILE_AUTO_RESTART="$value" ;;
+            OPEN_URL)      FILE_OPEN_URL="$value" ;;
+            APP_ARGS)      FILE_APP_ARGS="$raw" ;;
+            APP_ENV_?*)    FILE_APP_ENV+=("${key#APP_ENV_}=$value") ;;
             ''|\#*)        ;;
             *)             err "Ignoring unknown key in $(basename "$file"): $key" ;;
         esac
@@ -687,14 +704,109 @@ open_simulator_window() {
     done
 }
 
+is_udid() { [[ "$1" =~ ^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$ ]]; }
+
+# Reads `xcrun simctl list -j` on stdin and finds the iOS simulator named $1
+# (case and spacing ignored), optionally with its iOS version: "iPhone 17 Pro"
+# or "iPhone 17 Pro (iOS 26.5)" / "iPhone 17 Pro (26.5)". Prints one line:
+#   device|<udid>|<label>|<how many matched>   an available simulator: a booted
+#                                             one first, then the newest iOS
+#   create|<device type id>|<runtime id>|<label>
+#                                             none, but a device type has that
+#                                             name: the newest iOS that supports it
+#   none|<iOS versions it exists with>|<similar names>
+#                                             nothing: when the name exists with
+#                                             other versions, those; else the
+#                                             closest names, comma-separated
+match_simulator() {
+    /usr/bin/python3 -c '
+import difflib, json, re, sys
+want = sys.argv[1]
+data = json.load(sys.stdin)
+norm = lambda s: " ".join(s.split()).lower()
+vkey = lambda v: tuple(int(x) for x in re.findall(r"\d+", v))
+def ios(r):
+    return r.get("isAvailable", True) and (r.get("platform") == "iOS" or r.get("name", "").startswith("iOS "))
+runtimes = {r["identifier"]: r for r in data.get("runtimes", []) if ios(r)}
+
+def find(name, version):
+    fits = lambda r: version is None or vkey(r.get("version", ""))[:len(vkey(version))] == vkey(version)
+    found = []
+    for rid, devices in data.get("devices", {}).items():
+        r = runtimes.get(rid)
+        if not r or not fits(r):
+            continue
+        for d in devices:
+            if d.get("isAvailable", True) and norm(d["name"]) == norm(name):
+                found.append((d.get("state") == "Booted", vkey(r.get("version", "")), d.get("lastUsedAt", ""),
+                              d["udid"], "%s (%s)" % (d["name"], r["name"])))
+    if found:
+        found.sort(reverse=True)
+        return "device|%s|%s|%d" % (found[0][3], found[0][4], len(found))
+    for t in data.get("devicetypes", []):
+        if norm(t["name"]) != norm(name):
+            continue
+        usable = [r for r in runtimes.values() if fits(r)
+                  and ("supportedDeviceTypes" not in r
+                       or any(s.get("identifier") == t["identifier"] for s in r["supportedDeviceTypes"]))]
+        if usable:
+            # the newest iOS; for equal versions the general runtime (it supports more devices)
+            r = max(usable, key=lambda r: (vkey(r.get("version", "")), len(r.get("supportedDeviceTypes", []))))
+            return "create|%s|%s|%s (%s)" % (t["identifier"], r["identifier"], t["name"], r["name"])
+    return None
+
+# "Name (iOS 26.5)" / "Name (26.5)" names a version, unless no simulator matches
+# that way and one is called exactly so.
+m = re.match(r"^(.*?)\s*\(\s*(?:iOS\s*)?(\d+(?:\.\d+)*)\s*\)\s*$", want, re.I)
+answer = (m and find(m.group(1), m.group(2))) or find(want, None)
+if not answer:
+    name = m.group(1) if m else want
+    versions = sorted({r["name"] for rid, ds in data.get("devices", {}).items() if rid in runtimes
+                       for d in ds if d.get("isAvailable", True) and norm(d["name"]) == norm(name)
+                       for r in [runtimes[rid]]}, key=vkey)
+    names = {norm(d["name"]): d["name"] for rid, ds in data.get("devices", {}).items() if rid in runtimes
+             for d in ds if d.get("isAvailable", True)}
+    names.update({norm(t["name"]): t["name"] for t in data.get("devicetypes", [])})
+    similar = [names[n] for n in difflib.get_close_matches(norm(name), list(names), n=3, cutoff=0.6)]
+    answer = "none|%s|%s" % (", ".join(versions), ", ".join(similar))
+print(answer)
+' "$1"
+}
+
+# Sets SIM_ID to the simulator named $1 (see match_simulator), creating it
+# when only its device type exists.
+resolve_simulator_name() {
+    local line kind id label extra
+    line="$(xcrun simctl list -j | match_simulator "$1")" || die "Couldn't read the list of simulators (xcrun simctl list)."
+    IFS='|' read -r kind id label extra <<<"$line"
+    case "$kind" in
+        device)   # id = UDID, label = "Name (iOS x.y)", extra = how many matched
+            SIM_ID="$id"
+            if (( extra > 1 )); then
+                log "$extra simulators are named \"$1\"; using $label. To pick another, add its iOS version: --sim \"$1 (iOS x.y)\""
+            fi ;;
+        create)   # id = device type, label = runtime, extra = "Name (iOS x.y)"
+            log "No simulator named \"$1\" yet; creating $extra"
+            SIM_ID="$(xcrun simctl create "${extra% (*}" "$id" "$label")" \
+                || die "Couldn't create the simulator $extra (see above)."
+            log "Created simulator $extra ($SIM_ID). Delete it with: xcrun simctl delete $SIM_ID" ;;
+        *)        # id = the iOS versions the name exists with, label = similar names
+            if [[ -n "$id" ]]; then
+                die "No \"${1% (*}\" simulator with that iOS version. It exists with: $id"
+            fi
+            die "No iOS simulator or device type named \"$1\".${label:+ Did you mean: $label?} List them with: xcrun simctl list devices available" ;;
+    esac
+}
+
 # Picks the simulator to run on:
-#   1. --sim / SIM_ID / .hotreload-ios
+#   1. --sim / SIM_ID / .hotreload-ios: a UDID, or a name (resolve_simulator_name)
 #   2. the simulator that is open (booted); if several are, ask which one
 #      (or use the most recently used one when there's no terminal to ask in)
 #   3. otherwise boot the iPhone simulator you used most recently
 ensure_simulator() {
     local booted=() labels=() line
     SIM_ID="${ARG_SIM:-${SIM_ID:-$FILE_SIM_ID}}"
+    if [[ -n "$SIM_ID" ]] && ! is_udid "$SIM_ID"; then resolve_simulator_name "$SIM_ID"; fi
     if [[ -z "$SIM_ID" ]]; then
         while IFS= read -r line; do booted+=("$line"); done < <(list_simulators booted)
 
@@ -722,7 +834,7 @@ ensure_simulator() {
     # turns into "not found".
     local devices; devices="$(xcrun simctl list devices available)"
     grep -F -- "($SIM_ID)" <<<"$devices" >/dev/null \
-        || die "No available simulator with UDID $SIM_ID (from --sim, SIM_ID or .hotreload-ios). List them with: xcrun simctl list devices available"
+        || die "No available simulator with UDID $SIM_ID (from --sim, SIM_ID or .hotreload-ios). Give its name instead (--sim \"iPhone 17 Pro\"), or list them with: xcrun simctl list devices available"
     if ! xcrun simctl list devices booted | grep -F -- "$SIM_ID" >/dev/null; then
         log "Booting $(grep -F -- "$SIM_ID" <<<"$devices" | sed -E 's/^ +//; s/ \(Shutdown\)//')"
         xcrun simctl boot "$SIM_ID" 2>/dev/null || true
@@ -1218,7 +1330,10 @@ start_app() {
     # The app's output goes through log-filter.pl: your print/NSLog lines pass
     # unchanged, InjectionNext's lines become one status line per save. tee keeps
     # an unfiltered copy in CONSOLE_LOG.
-    # $! is still simctl's pid (the filter runs in a process substitution).
+    # $! is still simctl's pid (the filter runs in a process substitution; env
+    # execs simctl). env adds the variables of --env / APP_ENV_* (D41), and the
+    # app's launch arguments follow its bundle id. AutoReload opens
+    # HOTRELOAD_OPEN_URL in the app once it is active (D42).
     # The bundle links XCTest (InjectionNext can re-run tests after an injection);
     # its copy_bundle.sh copies XCTest into the app, here dyld finds it in Xcode.
     # DYLD_FRAMEWORK_PATH / DYLD_LIBRARY_PATH: like Xcode's ⌘R, frameworks load
@@ -1238,7 +1353,10 @@ start_app() {
     SIMCTL_CHILD_HOTRELOAD_GUARD_VERBOSE="$VERBOSE_ON" \
     SIMCTL_CHILD_HOTRELOAD_XCTEST_DIR="$SIM_PLATFORM_DEV/" \
     SIMCTL_CHILD_HOTRELOAD_HIDE_XCTEST="${HOTRELOAD_HIDE_XCTEST:-1}" \
-        xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" </dev/null \
+    SIMCTL_CHILD_HOTRELOAD_OPEN_URL="$OPEN_URL_ON" \
+        env ${APP_ENV_ARGS[@]+"${APP_ENV_ARGS[@]}"} \
+        xcrun simctl launch --console-pty --terminate-running-process "$SIM_ID" "$BUNDLE_ID" \
+            ${APP_LAUNCH_ARGS[@]+"${APP_LAUNCH_ARGS[@]}"} </dev/null \
         > >(tee "$CONSOLE_LOG" \
               | HR_VERBOSE="$VERBOSE_ON" HR_PRIME_DIR="$PRIME_DIR" HR_BUNDLE_ID="$BUNDLE_ID" HR_NEW_FILES="$new_files" \
                 HR_PROJECT_DIR="$PROJECT_DIR" HR_SOURCE_DIRS="$SOURCE_DIRS" \
@@ -1867,12 +1985,21 @@ diagnose_stop() {
 #   app stopped on its own (e.g. crashed) → restart automatically, unless it
 #   stopped within CRASH_WINDOW seconds of launching (likely a crash on start-up).
 watch_app() {
-    local key interactive=0 status elapsed
+    local key interactive=0 status elapsed fails=0 fails_at=$SECONDS
     [[ -t 0 ]] && interactive=1
     while true; do
         if (( interactive )); then
-            key=""
-            IFS= read -rsn1 -t 1 key || true
+            key="" status=0
+            IFS= read -rsn1 -t 1 key || status=$?
+            # A terminal that closed without a SIGHUP reaching us (an expect that
+            # exits, a killed terminal app) makes read fail at once, forever: the
+            # loop would spin at full CPU. bash 3.2 returns 1 for a timeout too,
+            # so tell them apart by time: a timeout takes a second, so five
+            # failures within one second mean the terminal is gone.
+            if (( status != 0 )); then
+                if (( SECONDS == fails_at )); then fails=$((fails + 1)); else fails=1 fails_at=$SECONDS; fi
+                if (( fails >= 5 )); then quit; fi
+            fi
             case "$key" in
                 r|R) log "Restarting…"; NOT_IN_TARGET=""; REBUILT_FOR=""; restart_app || true ;;
                 q|Q) quit ;;
@@ -1904,8 +2031,7 @@ watch_app() {
 
 quit() {
     trap - HUP INT TERM
-    echo
-    log "Stopping"
+    { echo; log "Stopping"; } 2>/dev/null || true   # the terminal may be gone
     exit 0   # cleanup (the EXIT trap) stops the app and removes the session's files
 }
 
@@ -1913,6 +2039,7 @@ quit() {
 # it launched and remove this session's files. Runs once; subshells don't run it.
 cleanup() {
     trap - EXIT
+    set +e   # every step runs, even if one fails (e.g. writing to a closed terminal)
     stop_app
     rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG" "$COMMANDS_CACHE" "$COMMANDS_CACHE".*
 }
@@ -2089,6 +2216,72 @@ prepare_project() {
     [[ "$VERBOSE_ON" == 1 || "$VERBOSE_ON" == [yY]* || "$VERBOSE_ON" == true ]] && VERBOSE_ON=1 || VERBOSE_ON=""
     AUTO_RESTART_ON="${AUTO_RESTART:-${FILE_AUTO_RESTART:-1}}"
     [[ "$AUTO_RESTART_ON" == 0 || "$AUTO_RESTART_ON" == [nN]* || "$AUTO_RESTART_ON" == false ]] && AUTO_RESTART_ON="" || AUTO_RESTART_ON=1
+    load_launch_settings
+}
+
+# MARK: - What the app is launched with
+
+OPEN_URL_ON=""        # link opened in the app after each launch (D42)
+APP_LAUNCH_ARGS=()    # the app's launch arguments (D41)
+APP_ENV_ARGS=()       # SIMCTL_CHILD_KEY=VALUE for each variable set with --env / APP_ENV_KEY (D41)
+
+# Splits $1 into words the way a shell does (quotes group words; nothing is
+# expanded or run), one per line, each prefixed with "w:" so an empty word
+# ("") still shows. Fails, saying why, on an unmatched quote.
+split_words() {
+    /usr/bin/python3 -c '
+import shlex, sys
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError as e:
+    sys.exit(str(e))
+if any("\n" in w for w in words):
+    sys.exit("a line break inside an argument")
+for w in words:
+    print("w:" + w)
+' "$1"
+}
+
+# Sets OPEN_URL_ON, APP_LAUNCH_ARGS and APP_ENV_ARGS from the options, the
+# environment and .hotreload-ios (in that order), and says what they are.
+#   launch arguments: everything after `--`, else APP_ARGS (split like a shell)
+#   environment: APP_ENV_<KEY> lines of .hotreload-ios, then each --env (a later
+#   one wins); exported SIMCTL_CHILD_<KEY> variables reach the app as well.
+load_launch_settings() {
+    local raw words w entry key names=""
+    OPEN_URL_ON="${ARG_OPEN_URL:-${OPEN_URL:-$FILE_OPEN_URL}}"
+    if [[ -n "$OPEN_URL_ON" && ! "$OPEN_URL_ON" =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]]; then
+        die "OPEN_URL needs a full link with a scheme, like myapp://cart (got: $OPEN_URL_ON)"
+    fi
+
+    APP_LAUNCH_ARGS=()
+    if (( ARG_APP_ARGS_GIVEN )); then
+        APP_LAUNCH_ARGS=(${ARG_APP_ARGS[@]+"${ARG_APP_ARGS[@]}"})
+    else
+        raw="${APP_ARGS:-$FILE_APP_ARGS}"
+        words="$(split_words "$raw" 2>&1)" || die "Can't split APP_ARGS into arguments ($words): $raw"
+        while IFS= read -r w; do
+            if [[ -n "$w" ]]; then APP_LAUNCH_ARGS+=("${w#w:}"); fi
+        done <<<"$words"
+    fi
+
+    APP_ENV_ARGS=()
+    for entry in ${FILE_APP_ENV[@]+"${FILE_APP_ENV[@]}"} ${ARG_ENV[@]+"${ARG_ENV[@]}"}; do
+        key="${entry%%=*}"
+        if [[ "$entry" != *=* || ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            die "An app environment variable needs KEY=VALUE, with a KEY of letters, digits and _ (got: $entry)"
+        fi
+        case "$key" in
+            DYLD_*|INJECTION_*|HOTRELOAD_*)
+                die "$key can't be set for the app: hotreload-ios sets the DYLD_*, INJECTION_* and HOTRELOAD_* variables itself." ;;
+        esac
+        APP_ENV_ARGS+=("SIMCTL_CHILD_$entry")
+        case ",$names," in *",$key,"*) ;; *) names+="${names:+,}$key" ;; esac
+    done
+
+    if (( ${#APP_LAUNCH_ARGS[@]} )); then log "App arguments:$(printf ' %q' "${APP_LAUNCH_ARGS[@]}")"; fi
+    if [[ -n "$names" ]]; then log "App environment: ${names//,/, }"; fi
+    if [[ -n "$OPEN_URL_ON" ]]; then log "Opens $OPEN_URL_ON in the app after each launch"; fi
 }
 
 # MARK: - Version

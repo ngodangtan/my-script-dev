@@ -105,6 +105,12 @@ same "once InjectionNext watches, the prime file is written and readiness shown"
 "🔥 Hot reload ready: save a .swift file to inject." "$out"
 check "  … the prime file exists" test -f "$WORK/prime/hotreload-ios-prime.swift"
 
+same "OPEN_URL: AutoReload's 'opened' line becomes a short one" "🔗 Opened myapp://cart?id=1" \
+"$(filter "🔥 AutoReload: opened myapp://cart?id=1")"
+same "  … and a link the app can't take is shown as an error" \
+"❌ Couldn't open x://y: no app handles its scheme (add it to CFBundleURLTypes in Info.plist)" \
+"$(filter "🔥 AutoReload: couldn't open x://y: no app handles its scheme (add it to CFBundleURLTypes in Info.plist)")"
+
 # MARK: - hotreload-ios.sh functions
 
 export HOME="$WORK/home"
@@ -113,6 +119,15 @@ set --
 # shellcheck source=../hotreload-ios.sh
 source "$TOOL/hotreload-ios.sh"
 set +e   # the script turns on errexit; the checks below look at failures themselves
+
+section "Arguments"
+parsed="$(set -- run --sim "iPhone 17 Pro" --open-url "myapp://cart?id=1" -e A=1 --env "B=two words" -- -Flag "two words" --sim x
+          source "$TOOL/hotreload-ios.sh"
+          printf '%s|' "$COMMAND" "$ARG_SIM" "$ARG_OPEN_URL" "${ARG_ENV[@]}" "$ARG_APP_ARGS_GIVEN" "${ARG_APP_ARGS[@]}")"
+same "--sim takes a name; --open-url, -e/--env, and everything after -- goes to the app" \
+"run|iPhone 17 Pro|myapp://cart?id=1|A=1|B=two words|1|-Flag|two words|--sim|x|" "$parsed"
+parsed="$(set -- --; source "$TOOL/hotreload-ios.sh"; printf '%s|%s' "$ARG_APP_ARGS_GIVEN" "${#ARG_APP_ARGS[@]}")"
+same "a bare -- gives the app no arguments (overriding APP_ARGS)" "1|0" "$parsed"
 
 section "Small helpers"
 same "short_path shortens paths under HOME" "~/a/b" "$(short_path "$HOME/a/b")"
@@ -130,6 +145,113 @@ load_project_file >/dev/null 2>&1
 same "values are trimmed and unquoted; a last line without newline is read" \
 "My App|Debug-Staging|1|ABC" "$FILE_SCHEME|$FILE_CONFIGURATION|$FILE_VERBOSE|$FILE_SIM_ID"
 check "an unknown key is reported" grep -q "Ignoring unknown key in .hotreload-ios: BOGUS" <<<"$errors"
+printf 'OPEN_URL="myapp://cart"\nAPP_ARGS="-Title" "Two words"\nAPP_ENV_API_URL = https://x.example/a=b\nAPP_ENV_DEBUG=1\nSIM_ID=iPhone 17 Pro (iOS 26.5)\n' > "$PROJECT_DIR/.hotreload-ios"
+FILE_APP_ENV=()
+load_project_file >/dev/null 2>&1
+same "OPEN_URL, APP_ARGS (quotes kept), APP_ENV_* and a simulator name are read" \
+"myapp://cart|\"-Title\" \"Two words\"|API_URL=https://x.example/a=b|DEBUG=1|iPhone 17 Pro (iOS 26.5)" \
+"$FILE_OPEN_URL|$FILE_APP_ARGS|${FILE_APP_ENV[0]}|${FILE_APP_ENV[1]}|$FILE_SIM_ID"
+
+section "Launch settings"
+# Runs load_launch_settings in a subshell and prints what it set, then its messages.
+launch_settings() {
+    ( load_launch_settings >"$WORK/launch.err" 2>&1
+      printf '%s|' "$OPEN_URL_ON" "${#APP_LAUNCH_ARGS[@]}" ${APP_LAUNCH_ARGS[@]+"${APP_LAUNCH_ARGS[@]}"} \
+                   ${APP_ENV_ARGS[@]+"${APP_ENV_ARGS[@]}"}; echo )
+    perl -pe 's/\e\[[0-9;]*m//g' "$WORK/launch.err" 2>/dev/null
+}
+ARG_OPEN_URL="" OPEN_URL="" ARG_APP_ARGS=() ARG_APP_ARGS_GIVEN=0 APP_ARGS="" ARG_ENV=()
+same "from .hotreload-ios: link, quoted arguments split like a shell, environment" \
+"myapp://cart|2|-Title|Two words|SIMCTL_CHILD_API_URL=https://x.example/a=b|SIMCTL_CHILD_DEBUG=1|" \
+"$(launch_settings 2>/dev/null | head -1)"
+same "options win: --open-url, the words after --, a later --env for the same key" \
+"x://y|1|-A b|SIMCTL_CHILD_API_URL=https://x.example/a=b|SIMCTL_CHILD_DEBUG=1|SIMCTL_CHILD_DEBUG=0|" \
+"$(ARG_OPEN_URL="x://y"; ARG_APP_ARGS=("-A b"); ARG_APP_ARGS_GIVEN=1; ARG_ENV=(DEBUG=0); launch_settings | head -1)"
+same "APP_ARGS from the environment beats the file; an empty word is kept" \
+"myapp://cart|3|-X|1||" \
+"$(APP_ARGS="-X 1 ''"; FILE_APP_ENV=(); launch_settings | head -1)"
+out="$(FILE_APP_ENV=(); launch_settings | tail -n +2)"
+check "it says what the app gets (arguments quoted as for a shell)" \
+    eval 'grep -qF "App arguments: -Title Two\\ words" <<<"$out" && grep -qF "Opens myapp://cart in the app after each launch" <<<"$out"'
+check "  … naming environment variables, not their values" \
+    eval '[[ "$(launch_settings | grep "App environment")" == *"App environment: API_URL, DEBUG" ]]'
+# stops NAME MESSAGE: load_launch_settings (in a subshell, with the settings
+# assigned before the call) exits 1 and says MESSAGE.
+stops() {
+    local out status
+    out="$(load_launch_settings 2>&1)"; status=$?
+    if [[ $status == 1 ]] && grep -q -- "$2" <<<"$out"; then ok "$1"; else bad "$1" "status $status: $out"; fi
+}
+(APP_ARGS='-A "oops'; stops "an unmatched quote in APP_ARGS stops it" "Can't split APP_ARGS")
+(ARG_OPEN_URL="cart/1"; stops "a link without a scheme stops it" "OPEN_URL needs a full link")
+(ARG_ENV=(NOVALUE); stops "--env without = stops it" "needs KEY=VALUE")
+(ARG_ENV=(DYLD_INSERT_LIBRARIES=/x); stops "--env can't change DYLD_*/INJECTION_*/HOTRELOAD_* variables" "DYLD_INSERT_LIBRARIES can't be set")
+FILE_OPEN_URL="" FILE_APP_ARGS="" FILE_APP_ENV=()
+same "nothing set: no link, no arguments, no variables" "|0|" "$(launch_settings | head -1)"
+
+section "Simulator names"
+cat > "$WORK/simctl.json" <<'JSON'
+{ "runtimes": [
+    { "identifier": "rt.iOS-26-5", "name": "iOS 26.5", "version": "26.5", "platform": "iOS", "isAvailable": true,
+      "supportedDeviceTypes": [ {"identifier": "dt.17pro"}, {"identifier": "dt.16"}, {"identifier": "dt.14pro"} ] },
+    { "identifier": "rt.iOS-27-2", "name": "iOS 27.2", "version": "27.2", "platform": "iOS", "isAvailable": true,
+      "supportedDeviceTypes": [ {"identifier": "dt.17pro"}, {"identifier": "dt.16"}, {"identifier": "dt.14pro"} ] },
+    { "identifier": "rt.iOS-27-2-special", "name": "iOS 27.2", "version": "27.2", "platform": "iOS", "isAvailable": true,
+      "supportedDeviceTypes": [ {"identifier": "dt.14pro"} ] },
+    { "identifier": "rt.iOS-28-0", "name": "iOS 28.0", "version": "28.0", "platform": "iOS", "isAvailable": false,
+      "supportedDeviceTypes": [ {"identifier": "dt.17pro"} ] },
+    { "identifier": "rt.watchOS-12-0", "name": "watchOS 12.0", "version": "12.0", "platform": "watchOS", "isAvailable": true } ],
+  "devicetypes": [ {"identifier": "dt.17pro", "name": "iPhone 17 Pro"}, {"identifier": "dt.16", "name": "iPhone 16"},
+                   {"identifier": "dt.14pro", "name": "iPhone 14 Pro"} ],
+  "devices": {
+    "rt.iOS-26-5": [ {"name": "iPhone 17 Pro", "udid": "U-17-265", "state": "Shutdown", "isAvailable": true},
+                     {"name": "iPhone 16", "udid": "U-16-265", "state": "Booted", "isAvailable": true},
+                     {"name": "Test (2)", "udid": "U-TEST", "state": "Shutdown", "isAvailable": true} ],
+    "rt.iOS-27-2": [ {"name": "iPhone 17 Pro", "udid": "U-17-272", "state": "Shutdown", "isAvailable": true},
+                     {"name": "iPhone 16", "udid": "U-16-272", "state": "Shutdown", "isAvailable": true},
+                     {"name": "iPhone 15", "udid": "U-15-272", "state": "Shutdown", "isAvailable": false} ],
+    "rt.iOS-28-0": [ {"name": "iPhone 17 Pro", "udid": "U-17-280", "state": "Shutdown", "isAvailable": true} ],
+    "rt.watchOS-12-0": [ {"name": "iPhone 17 Pro", "udid": "U-WATCH", "state": "Booted", "isAvailable": true} ] } }
+JSON
+match() { match_simulator "$1" < "$WORK/simctl.json"; }
+same "a name: the newest iOS (unavailable runtimes and other platforms skipped)" \
+    "device|U-17-272|iPhone 17 Pro (iOS 27.2)|2" "$(match "iPhone 17 Pro")"
+same "case and spacing don't matter; (iOS x.y) picks the version" \
+    "device|U-17-265|iPhone 17 Pro (iOS 26.5)|1" "$(match "iphone  17 PRO (iOS 26.5)")"
+same "  … and so does (x.y)" "device|U-17-265|iPhone 17 Pro (iOS 26.5)|1" "$(match "iPhone 17 Pro (26)")"
+same "a booted one comes first" "device|U-16-265|iPhone 16 (iOS 26.5)|2" "$(match "iPhone 16")"
+same "a name that ends like a version still matches as is" "device|U-TEST|Test (2) (iOS 26.5)|1" "$(match "Test (2)")"
+same "only a device type: create it on the newest iOS, the general runtime" \
+    "create|dt.14pro|rt.iOS-27-2|iPhone 14 Pro (iOS 27.2)" "$(match "iPhone 14 Pro")"
+same "a version it doesn't exist with: the versions it has" \
+    "none|iOS 26.5, iOS 27.2|iPhone 17 Pro, iPhone 14 Pro, iPhone 16" "$(match "iPhone 17 Pro (18.0)")"
+same "an unknown name: the closest names, closest first" "none||iPhone 16, iPhone 17 Pro, iPhone 14 Pro" "$(match "iPhone 61")"
+same "an unavailable simulator doesn't count" "none||iPhone 16, iPhone 17 Pro, iPhone 14 Pro" "$(match "iPhone 15")"
+
+# resolve_simulator_name with simctl replaced: nothing is created for real.
+fake_xcrun() {
+    xcrun() {
+        case "$1 $2" in
+            "simctl list")   cat "$WORK/simctl.json" ;;
+            "simctl create") echo "$*" >> "$WORK/created"; echo "NEW-UDID" ;;
+            *)               return 1 ;;
+        esac
+    }
+}
+out="$(fake_xcrun; resolve_simulator_name "iPhone 17 Pro" 2>&1; echo "SIM_ID=$SIM_ID")"
+check "resolve_simulator_name: picks the newest and says how to choose another" \
+    eval 'grep -q "^SIM_ID=U-17-272$" <<<"$out" && grep -q "2 simulators are named \"iPhone 17 Pro\"; using iPhone 17 Pro (iOS 27.2)" <<<"$out"'
+rm -f "$WORK/created"
+out="$(fake_xcrun; resolve_simulator_name "iphone 14 pro" 2>&1; echo "SIM_ID=$SIM_ID")"
+same "  … creates a missing one with the device type's own name" \
+    "simctl create iPhone 14 Pro dt.14pro rt.iOS-27-2" "$(cat "$WORK/created" 2>/dev/null)"
+check "  … uses it, and says how to delete it" \
+    eval 'grep -q "^SIM_ID=NEW-UDID$" <<<"$out" && grep -q "xcrun simctl delete NEW-UDID" <<<"$out"'
+out="$(fake_xcrun; resolve_simulator_name "iPhone 17 Pro (18)" 2>&1)"
+check "  … names the versions there are" grep -q 'No "iPhone 17 Pro" simulator with that iOS version. It exists with: iOS 26.5, iOS 27.2' <<<"$out"
+out="$(fake_xcrun; resolve_simulator_name "iPhone 61" 2>&1)"
+check "  … suggests close names" grep -q 'named "iPhone 61". Did you mean: iPhone 16, ' <<<"$out"
+check "is_udid tells UDIDs from names" eval 'is_udid 1F455E9E-0FD1-47C8-8F4E-E78FE232F284 && ! is_udid "iPhone 17 Pro"'
 
 section "Build logs and compile commands"
 LOGS_DIR="$WORK/dd/Logs/Build"; mkdir -p "$LOGS_DIR"
@@ -201,6 +323,68 @@ check "  … and keeps this session's and other files" eval '[[ -d "$CACHE_DIR/p
 COMMANDS_CACHE="$CACHE_DIR/prime/$$.commands"; touch "$COMMANDS_CACHE" "$COMMANDS_CACHE.key" "$NEW_FILES"
 (cleanup)
 check "cleanup removes this session's files" eval '[[ ! -e "$PRIME_DIR" && ! -e "$CONSOLE_LOG" && ! -e "$NEW_FILES" && ! -e "$COMMANDS_CACHE" && ! -e "$COMMANDS_CACHE.key" ]]'
+
+# A terminal that closes without a SIGHUP reaching the script (an expect that
+# exits, a killed terminal app): watch_app must stop, not spin reading nothing.
+if command -v expect >/dev/null; then
+    cat > "$WORK/session.sh" <<'EOF'
+#!/bin/bash
+export HOME="$1"
+tool="$2"
+set --
+source "$tool/hotreload-ios.sh"
+trap quit HUP INT TERM
+trap cleanup EXIT
+mkdir -p "$PRIME_DIR"; touch "$CONSOLE_LOG"
+sleep 1000 &   # stands in for the app
+APP_PID=$!; LAUNCHED_AT=$(date +%s)
+echo "SESSION $$ $APP_PID"
+watch_app
+EOF
+    cat > "$WORK/session.exp" <<'EOF'
+set timeout 10
+spawn -ignore HUP bash [lindex $argv 0] [lindex $argv 1] [lindex $argv 2]
+expect -re {SESSION (\d+) (\d+)}
+puts "$expect_out(1,string) $expect_out(2,string)"
+close
+EOF
+    mkdir -p "$WORK/home2"
+    read -r spid sapp < <(expect -f "$WORK/session.exp" "$WORK/session.sh" "$WORK/home2" "$TOOL" 2>/dev/null | tail -1)
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 "$spid" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$spid" 2>/dev/null; then
+        bad "a session whose terminal closed stops by itself" "still running, CPU $(ps -o %cpu= -p "$spid")%"
+        kill "$spid" 2>/dev/null
+    else
+        ok "a session whose terminal closed stops by itself"
+    fi
+    check "  … stopping the app and removing its files" \
+        eval '! kill -0 "$sapp" 2>/dev/null && [[ -z "$(ls -A "$WORK/home2/Library/Caches/InjectionNext-cli/prime" 2>/dev/null)" ]]'
+    kill "$sapp" 2>/dev/null
+
+    # And with the terminal open, timeouts of the key reader don't end it: it
+    # waits for q.
+    cat > "$WORK/session-q.exp" <<'EOF'
+set timeout 4
+spawn bash [lindex $argv 0] [lindex $argv 1] [lindex $argv 2]
+expect -re {SESSION \d+ \d+}
+expect {
+    "Stopping" { puts "ENDED EARLY"; exit 1 }
+    eof        { puts "ENDED EARLY"; exit 1 }
+    timeout    { }
+}
+send "q"
+set timeout 10
+expect {
+    "Stopping" { expect eof; puts "QUIT OK" }
+    timeout    { puts "NO QUIT"; exit 1 }
+}
+EOF
+    mkdir -p "$WORK/home3"
+    out="$(expect -f "$WORK/session-q.exp" "$WORK/session.sh" "$WORK/home3" "$TOOL" 2>&1 | tr -d '\r' | tail -1)"
+    same "with the terminal open it keeps running, then q quits it" "QUIT OK" "$out"
+else
+    echo "  (expect not found: terminal-close check skipped)"
+fi
 
 section "Guards"
 out="$(INJECTION_APP="$WORK/Elsewhere/InjectionNext.app"; INJECTION_LIB="$INJECTION_APP/Contents/Resources/iOSInjection.bundle/iOSInjection"; ensure_injection 2>&1)"

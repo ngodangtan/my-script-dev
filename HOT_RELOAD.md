@@ -177,7 +177,10 @@ hotreload-ios --help          # all options
 |---|---|
 | `-p, --project PATH` | Project folder, `.xcodeproj` or `.xcworkspace` (default: current folder or a parent) |
 | `-s, --scheme NAME` | Scheme to build (default: the only scheme, or ask) |
-| `--sim UDID` | Simulator to run on (default: the open one, or ask) |
+| `--sim NAME` or `--sim UDID` | Simulator to run on, by name (`"iPhone 17 Pro"`, or `"iPhone 17 Pro (iOS 26.5)"` for one iOS version) or UDID. Default: the open one, or ask. See [Which simulator it runs on](#which-simulator-it-runs-on) |
+| `--open-url URL` | Open this link in the app each time it has launched, e.g. `myapp://cart`. See [Launch arguments, environment and a start link](#launch-arguments-environment-and-a-start-link) |
+| `-e, --env KEY=VALUE` | Set an environment variable in the app (repeat for more) |
+| `-- ARGS…` | Everything after `--` becomes the app's launch arguments, e.g. `hotreload-ios -- -FeatureX YES` |
 | `-c, --configuration NAME` | Build configuration (default: the one the scheme's Run action uses, see [Build configuration](#build-configuration)) |
 | `-v, --verbose` | Also show InjectionNext's raw log lines (see [What the terminal shows](#what-the-terminal-shows)) |
 
@@ -214,14 +217,23 @@ To skip the questions for a project, put a `.hotreload-ios` file in its folder. 
 ```
 SCHEME=MyApp
 CONTAINER=MyApp.xcworkspace
-SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B
+SIM_ID=iPhone 17 Pro
 CONFIGURATION=Debug-Staging
 VERBOSE=1
 AUTO_RESTART=0
+OPEN_URL=myapp://cart
+APP_ARGS=-FeatureX YES -Title "Two words"
+APP_ENV_API_URL=https://staging.example.com
 ```
 
-Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`),
-then `.hotreload-ios`, then auto-detection. After you answer a question, the script prints the line to add.
+`SIM_ID` takes a simulator's name or its UDID; a name works for everyone in the team. `APP_ARGS` is split
+into words like a shell does (quotes group words, nothing is expanded). Each `APP_ENV_<KEY>` line sets `<KEY>`
+in the app.
+
+Priority: command-line options, then environment variables (`SCHEME`, `SIM_ID`, `CONFIGURATION`, `OPEN_URL`,
+`APP_ARGS`), then `.hotreload-ios`, then auto-detection. Words after `--` replace `APP_ARGS`; `--env`
+variables are added to the `APP_ENV_*` ones, and replace one with the same name. After you answer a
+question, the script prints the line to add.
 
 ### Projects with several schemes
 
@@ -344,13 +356,16 @@ The report (`Details:`) adds the tool, Xcode, macOS and simulator versions, the 
 
 **Build errors.** If a restart's build fails, the errors are shown and the script keeps running. Fix the code, save, and press `r` again.
 
-After a restart the app opens on its first screen, so navigate back to the screen you were working on.
+After a restart the app opens on its first screen. If the app has deep links, set `OPEN_URL` (or `--open-url`) to the screen you're working on, and every launch goes straight back to it; see [Launch arguments, environment and a start link](#launch-arguments-environment-and-a-start-link).
 
 ### Options (environment variables)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `SIM_ID` | the simulator that's open (see below) | Run on this simulator instead of picking one automatically |
+| `SIM_ID` | the simulator that's open (see below) | Run on this simulator, given by name (`iPhone 17 Pro`) or UDID, instead of picking one automatically |
+| `OPEN_URL` | unset | Link opened in the app after each launch (see [below](#launch-arguments-environment-and-a-start-link)) |
+| `APP_ARGS` | unset | The app's launch arguments, split like a shell does; words after `--` replace them |
+| `SIMCTL_CHILD_<KEY>` | unset | Exported in your shell, reaches the app as `<KEY>` (that's how `simctl` passes variables); `--env` and `APP_ENV_<KEY>` do the same per run or per project |
 | `CONFIGURATION` | the one the scheme's Run action uses | Build configuration. It must exist in the project and be a debug-style one (see [Build configuration](#build-configuration)) |
 | `INJECTION_APP` | `/Applications/InjectionNext.app` if present, otherwise the cached download | Use a specific InjectionNext.app |
 | `INJECTION_VERSION` | `2.0.2RC6` | Release to download (other releases are checked by signature, see section 6) |
@@ -377,14 +392,53 @@ The script finds the simulator that's open by itself, so you usually don't set a
    Choose [1]:
 ```
 
-To skip the question, or to use a simulator that isn't open, set `SIM_ID`:
+To skip the question, or to use a simulator that isn't open, name it with `--sim` (or `SIM_ID`, also in `.hotreload-ios`):
 
 ```bash
-xcrun simctl list devices available          # find the UDID
-SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B hotreload-ios
+hotreload-ios --sim "iPhone 17 Pro"              # the newest iOS that has one (a booted one first)
+hotreload-ios --sim "iPhone 17 Pro (iOS 26.5)"   # that iOS version; "(26.5)" works too
+hotreload-ios --sim C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B   # a UDID still works
 ```
 
+Case and extra spaces don't matter. When several simulators have the name, the script says which it took and how to pick another.
+
+| The name is… | What the script does |
+|---|---|
+| A simulator you have | Uses it (booting it if needed). |
+| A device type with no simulator yet (e.g. `iPhone 14 Pro`) | Creates one on the newest iOS that supports it (or the version you named), says so, and prints the command to delete it later: `▸ Created simulator iPhone 14 Pro (iOS 26.5) (…). Delete it with: xcrun simctl delete …` |
+| There, but not with that iOS version | Stops: `No "iPhone 17 Pro" simulator with that iOS version. It exists with: iOS 26.2, iOS 26.4, iOS 26.5` |
+| Unknown | Stops and suggests close names: `No iOS simulator or device type named "iPhone 71". Did you mean: iPhone 17, …?` |
+
 A UDID that isn't an available simulator stops the script at once with `No available simulator with UDID …`.
+
+### Launch arguments, environment and a start link
+
+These are passed to the app on every launch (the first one, `r`, and the automatic restarts), as the Arguments tab of Xcode's scheme editor does; the project isn't changed.
+
+```bash
+hotreload-ios -- -FeatureX YES -com.apple.CoreData.SQLDebug 1   # launch arguments: everything after --
+hotreload-ios -e API_URL=https://staging.example.com -e DEBUG=1  # environment variables
+hotreload-ios --open-url "myapp://product?id=42"                 # open this link once the app is up
+```
+
+At start the script lists them; for variables, only their names (values may be secrets):
+
+```
+▸ App arguments: -FeatureX YES
+▸ App environment: API_URL, DEBUG
+▸ Opens myapp://product?id=42 in the app after each launch
+```
+
+Launch arguments starting with `-` are also read by `UserDefaults` (`-FeatureX YES` makes `UserDefaults.standard.bool(forKey: "FeatureX")` true), as under ⌘R. Variables named `DYLD_*`, `INJECTION_*` or `HOTRELOAD_*` are refused: the script sets those itself.
+
+**The start link** is opened from inside the app, once it is active after launching, as if you had tapped it, so the app gets it through its usual handler (`scene(_:openURLContexts:)` or `application(_:open:options:)`). This brings you back to the screen you were on after every restart, if your app has deep links to it. iOS doesn't ask "Open in …?" this way, which it does for `xcrun simctl openurl`.
+
+```
+🔗 Opened myapp://product?id=42
+```
+
+- A custom scheme (`myapp://…`) must be in the app's `CFBundleURLTypes` (Info.plist). Otherwise: `❌ Couldn't open myapp://x: no app handles its scheme (add it to CFBundleURLTypes in Info.plist)`.
+- An `https://` link is only opened as a universal link of an installed app, never in Safari. In the Simulator, universal links need the app's associated domains to work; if they don't: `❌ Couldn't open https://…: it isn't a universal link of an installed app`.
 
 ---
 
@@ -456,10 +510,10 @@ Press `r`, use Xcode Previews, or add the `Inject` package's `@ObserveInjection`
 | `hotreload-ios` (`~/Developer/hotreload-ios/hotreload-ios.sh`) | The command that does everything below. `install.sh` links it into `~/.local/bin`. |
 | **Project detection** | Finds the `.xcworkspace`/`.xcodeproj`, then the scheme (`xcodebuild -list -json`), then the app target (the one whose `WRAPPER_EXTENSION` is `app`), and reads its bundle ID, app path, build logs folder and `<Target>.SwiftFileList` from the build settings. |
 | **Build** | Runs `xcodebuild` with these settings **on the command line**, so `project.pbxproj` never changes:<br>• `EMIT_FRONTEND_COMMAND_LINES=YES`: Xcode 16.3+ only logs compile commands when this is set, and InjectionNext reads them from the log<br>• `SWIFT_COMPILATION_MODE=singlefile` (and `SWIFT_WHOLE_MODULE_OPTIMIZATION=NO`): InjectionNext can only recompile a file that has its own `-primary-file` command in the log; a target compiled with Whole Module has none, so its files couldn't be hot reloaded (D26). The first build after updating recompiles such targets once<br>• `COMPILATION_CACHE_ENABLE_CACHING=NO`: with compilation caching, a file's command reads its source from the cache instead of naming it, so InjectionNext can't find it (D29)<br>• `OTHER_LDFLAGS += -Xlinker -interposable`: needed to replace methods of structs and final classes<br>• `OTHER_LDFLAGS += -Xlinker -no_deduplicate`: stops the linker merging identical functions; with `-interposable`, a merged one can otherwise be looked up by name at launch and not be found (D24)<br>If a Swift file of a target the build compiles (the app, its frameworks, other projects of the workspace, local Swift packages, development pods; in the project folder but not under `Pods/`, or in a development pod or package outside it) isn't the `-primary-file` of a compile command in any build log, the script touches that file and builds again (D25). |
-| **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionNext's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. The bundle links XCTest (InjectionNext can re-run tests after an injection); InjectionNext's own `copy_bundle.sh` copies XCTest into the app, so instead the script points dyld at the XCTest in the selected Xcode (`DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`). Like Xcode's ⌘R, it also sets `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` to the folders the frameworks were built in (the build products folder, each CocoaPods pod's subfolder, `PackageFrameworks`), so frameworks load from there before the copies inside the `.app`. |
+| **Launch** | `xcrun simctl launch` with `DYLD_INSERT_LIBRARIES` pointing to InjectionNext's `iOSInjection.bundle` and the helper. This loads injection into the app without any code in the project. The bundle links XCTest (InjectionNext can re-run tests after an injection); InjectionNext's own `copy_bundle.sh` copies XCTest into the app, so instead the script points dyld at the XCTest in the selected Xcode (`DYLD_FALLBACK_FRAMEWORK_PATH` / `DYLD_FALLBACK_LIBRARY_PATH`). Like Xcode's ⌘R, it also sets `DYLD_FRAMEWORK_PATH` / `DYLD_LIBRARY_PATH` to the folders the frameworks were built in (the build products folder, each CocoaPods pod's subfolder, `PackageFrameworks`), so frameworks load from there before the copies inside the `.app`. Your launch arguments (`--`, `APP_ARGS`) follow the bundle id, and your `--env` / `APP_ENV_*` variables are added as `SIMCTL_CHILD_*` (D41). |
 | **Restart and crash watch** | The app runs in the background while the script reads keys (`r`, `q`) and checks once a second that the app is still running. When it stops, the script works out why from `simctl`'s exit status, `launchctl` in the simulator, SpringBoard's `Process exited` line in the Simulator log, the crash report and the app's unfiltered console (kept in `~/Library/Caches/InjectionNext-cli/prime/<pid>.console.log` while it runs), and saves a report under `~/Library/Caches/InjectionNext-cli/reports/`. Before each build, it checks that every `.swift` file in the app target's `SwiftFileList` has its compile command in a build log, and touches only the files that are missing so the build records them. |
 | **Standalone mode** | The bundle first tries to connect to InjectionNext.app on `127.0.0.1:8887`. When nothing answers, it runs standalone (InjectionNext's InjectionLite code): the file watcher and recompiling run inside the simulator, so InjectionNext.app never needs to run. It watches only the project folder, DerivedData and the development pods and packages outside the project folder that the build compiles (`INJECTION_DIRECTORIES`, D34). |
-| `AutoReload.m` | A small Objective-C helper, compiled into `~/Library/Caches/InjectionNext-cli/AutoReload.dylib`. It listens for `INJECTION_BUNDLE_NOTIFICATION`. It then replaces the top view controller's `disposeBag` with a new RxSwift `DisposeBag` (only if the app uses RxSwift), which it creates through RxSwift's exported Swift symbols at runtime, gives each view property with an initial value a new view (it calls that property's Swift initializer, `…vpfi`, from the newest loaded image, found in the images' symbol tables), and rebuilds that screen. SwiftUI hosting screens are skipped. Thanks to it, the app needs no `@objc func injected()` methods. |
+| `AutoReload.m` | A small Objective-C helper, compiled into `~/Library/Caches/InjectionNext-cli/AutoReload.dylib`. It listens for `INJECTION_BUNDLE_NOTIFICATION`. It then replaces the top view controller's `disposeBag` with a new RxSwift `DisposeBag` (only if the app uses RxSwift), which it creates through RxSwift's exported Swift symbols at runtime, gives each view property with an initial value a new view (it calls that property's Swift initializer, `…vpfi`, from the newest loaded image, found in the images' symbol tables), and rebuilds that screen. SwiftUI hosting screens are skipped. Thanks to it, the app needs no `@objc func injected()` methods. With `OPEN_URL` set, it also opens that link from inside the app once the app is first active after launching (D42). |
 
 Nothing from these tools is in the app target, so Release builds and archives aren't affected.
 

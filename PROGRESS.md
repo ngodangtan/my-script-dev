@@ -44,9 +44,12 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | A `UITableViewController` on top keeps its list after a save, and shows changed cell code (D35) | ✅ Tested on a copy of the ShopRx workspace, Example app (1.4.1) |
 | Saving a file of another app or a target the app doesn't use says so instead of rebuilding and restarting (D36) | ✅ Tested offline on the ShopRx workspace (1.4.2) |
 | App code behind a `NSClassFromString("XCTestCase")` unit-test check runs, as under ⌘R (D37) | ✅ Tested live on a copy of the ShopRx workspace, scheme ShopRx-UAT (1.5.0) |
-| Offline tests (`tests/run.sh`, D40) | ✅ 52 checks pass, about 15 s, no simulator (1.5.1) |
-| Session files and the app cleaned up however the script ends: `q`, closed terminal, error (D38) | ✅ Tested live: `q`, SIGHUP during a rebuild; stale sessions removed at start-up (1.5.1) |
-| Version | **1.5.1** (`hotreload-ios --version`; D19) |
+| Offline tests (`tests/run.sh`, D40) | ✅ 81 checks pass, about 16 s, no simulator (1.6.0) |
+| Session files and the app cleaned up however the script ends: `q`, closed terminal, error (D38) | ✅ Tested live: `q`, SIGHUP during a rebuild; stale sessions removed at start-up (1.5.1). A terminal closed without SIGHUP stops the session too (D44, 1.6.0, tested with `expect`) |
+| Launch arguments and environment for the app (`-- ARGS`, `APP_ARGS`, `-e`, `APP_ENV_*`; D41) | ✅ Tested live: the app printed its arguments, a `UserDefaults` value from them and the variable, after launch and after `r` (1.6.0) |
+| Start link opened after each launch (`--open-url`, `OPEN_URL`; D42) | ✅ Tested live: the app's `scene(_:openURLContexts:)` got it after launch and after `r`, without the "Open in …?" alert; an unhandled scheme and a non-universal https link are reported, Safari not opened (1.6.0) |
+| Simulator by name, created when missing (`--sim "iPhone 17 Pro"`; D43) | ✅ Tested live (a name; a device type with no simulator, created on the named iOS); matching unit-tested on fake `simctl` data (1.6.0) |
+| Version | **1.6.0** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -772,12 +775,33 @@ Not tested: the affected app with 1.2.5.
 - **Incident during the live test.** The first crash test used `pkill -SEGV -f '<UDID>.*ShopRx.app/ShopRx'` from `expect`'s `sh -c`, which matches that `sh` too. Right after it, CoreSimulatorService reported `Connection interrupted`, and the iOS 27.2 runtime cryptexes showed `Mounted: NO` and dropped out of `simctl list runtimes`. Whether the pkill caused that is unclear. The rest ran on iOS 26.5, and the crash was sent to the app's own pid from `launchctl list` in the simulator (more precise than `pkill -f`; use that from now on). The runtimes were listed again by themselves about 15 minutes later.
 - Copy, its DerivedData, both test simulators and the test reports were deleted afterwards.
 
+## 2026-12-24: Launch arguments, a start link, simulators by name (1.6.0, D41–D44)
+
+- **Added:**
+  - **Launch arguments and environment** (D41). `hotreload-ios -- -FeatureX YES`, `APP_ARGS` (split like a shell with `shlex`, nothing run), `-e/--env KEY=VALUE`, and `.hotreload-ios` lines `APP_ENV_<KEY>=value`. They're passed on every launch through `env SIMCTL_CHILD_…` and after the bundle id. `DYLD_*`, `INJECTION_*` and `HOTRELOAD_*` keys are refused. At start the arguments are listed, and only the variables' names.
+  - **A start link** (D42). `--open-url URL` / `OPEN_URL` is opened by AutoReload from inside the app once it is first active after each launch, so a restart goes back to the screen you were on. `log-filter.pl` shows `🔗 Opened …` or `❌ Couldn't open …: <why>`. https links are taken only as universal links.
+  - **Simulators by name** (D43). `--sim`/`SIM_ID` take a name, optionally with `(iOS x.y)`. Among several matches: booted first, then the newest iOS. A device type with no simulator gets one created, announced with the delete command. Wrong versions list the ones there are; unknown names suggest close ones.
+- **Fixed** (D44): a terminal that closed without a SIGHUP reaching the script (here, an `expect` that timed out) left `watch_app` spinning at 100% CPU, and a SIGTERM then left the session's files. Five failed key reads within one second now end the session (bash 3.2 returns 1 for a timeout too). `quit` ignores write errors, and `cleanup` runs every step.
+- **Tried and dropped:** opening the link with `xcrun simctl openurl` from the script. In the first live run, iOS showed "Open in "ShopRx"?" and the link waited for a tap. The fix was to open it from inside the app (D42).
+- **Tested:**
+
+| Test | Result |
+|---|---|
+| `tests/run.sh` (bash 3.2, `/bin/bash`) | ✅ 81 passed, 0 failed. New: argument parsing; `.hotreload-ios` keys; `load_launch_settings` (priority, quoting, empty word, errors); `match_simulator` on fake `simctl list -j` data (newest, version, booted first, literal name, create, versions, suggestions, unavailable); `resolve_simulator_name` with a stubbed `xcrun` (nothing created for real); `log-filter.pl` link lines; `watch_app` through `expect` with the terminal closed and open |
+| The suite catches breakage (scratch copies: closed-terminal check removed; the bash-4-only timeout check put back) | ✅ fails each time: the session still running at 91.5% CPU; the session quitting before `q` |
+| Live: copy of ShopRx in `~/hotreload-selftest-features` with a test URL scheme and a handler that prints the URL, arguments, a `UserDefaults` value and a variable; new simulator "HR Selftest Phone" (iOS 26.5); `expect`: `run --sim "HR Selftest Phone" --open-url "shoprxtest://cart?id=7" -e SELFTEST_ENV=hello -- -SelftestFlag "two words"`, `r`, `q` | ✅ the name resolved and the simulator booted. The app printed `args=-SelftestFlag\|two words env=hello flag=two words` and `opened shoprxtest://cart?id=7` after launch and again after `r`, and the terminal showed `🔗 Opened …`. `q` left nothing running |
+| Live: `launch --sim "iPhone 14 Pro (iOS 26.5)" --open-url nosuchscheme://x` (no iPhone 14 Pro existed) | ✅ `Created simulator iPhone 14 Pro (iOS 26.5) (…). Delete it with: …`, app launched, `❌ Couldn't open nosuchscheme://x: no app handles its scheme …` |
+| Live: `--open-url https://example.com/cart` | ✅ `❌ Couldn't open …: it isn't a universal link of an installed app`; MobileSafari not launched |
+| Helper (AutoReload with the link code) builds with `-Werror -Wall` | ✅ |
+
+- The copy, its DerivedData and both test simulators were deleted afterwards. The source copy `~/hotreload-selftest` was left unchanged (checked).
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
 - **Changes that still need a restart (`r`):** stored property changes, initial values, `lazy var` layouts, cell and custom view `init`, deleted files, new methods on non-final classes. (New and renamed files restart automatically.)
 - **The binding reset relies on two names:** the property must be called `disposeBag` (on `BaseViewController`), and RxSwift's `DisposeBag` symbols must be exported, which they are in Debug builds.
-- **After a restart the app opens on Home.** Your place in the app isn't kept.
+- **After a restart the app opens on Home.** Your place in the app isn't kept, unless the app has a deep link to it: set `OPEN_URL` (D42).
 - **Any stop the script didn't cause counts as a crash.** Swiping the app away also triggers a restart.
 - **The network guard is a safety net, not a sandbox.** It checks the direct caller of socket functions; code inside a process can always work around that. The pinned SHA-256s are what guarantee the audited release is what runs. A new InjectionNext version needs new hashes.
 - **Expected warnings in the log (with `--verbose`):** "EMIT_FRONTEND_COMMAND_LINES" / "-interposable" hints and "implemented in both". All harmless.
@@ -797,7 +821,7 @@ Not tested: the affected app with 1.2.5.
 - [x] Restart automatically when a `.swift` file is added or renamed (D17). Deleting a file still needs `r`.
 - [ ] Optional: live SwiftUI refresh without packages (experiment: reload the hosting controller's view).
 - [ ] **Option 3: automatic restart on structural changes.** Detect added or removed stored properties on save. Not built; it would be a heuristic, so it could restart when it didn't need to.
-- [ ] Optional: keep the current screen across a restart. This would need code in the app.
+- [x] Optional: keep the current screen across a restart. Done without app code for apps with deep links: `OPEN_URL` (D42). Apps without one would need code in the app.
 - [ ] Optional app-side tweak so Home layout changes hot reload: `collectionView.setCollectionViewLayout(makeLayout(), animated: false)` in `setupUI()`.
 - [x] Move to [InjectionNext](https://github.com/johnno1962/InjectionNext) (D18).
 - [ ] Optional: tag releases in git (`v1.0.0`). Not done; waits for the user.

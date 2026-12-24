@@ -262,5 +262,37 @@ static void ARInstall(void) {
         UIViewController *top = ARVisibleController(ARKeyWindow().rootViewController);
         if (top) ARReload(top);
     }];
+    // HOTRELOAD_OPEN_URL (OPEN_URL, D42): opened from inside the app once it is
+    // first active, as if a link was tapped. From inside, iOS doesn't ask
+    // "Open in <app>?" (it does for `simctl openurl`), and an https link is only
+    // taken as a universal link, never handed to Safari.
+    const char *openURL = getenv("HOTRELOAD_OPEN_URL");
+    if (openURL && *openURL) {
+        NSString *text = @(openURL);
+        __block id activeObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification *note) {
+            [NSNotificationCenter.defaultCenter removeObserver:activeObserver];
+            activeObserver = nil;
+            NSURL *url = [NSURL URLWithString:text];
+            if (!url) {
+                printf("🔥 AutoReload: couldn't open %s: not a valid URL\n", openURL);
+                return;
+            }
+            BOOL web = [url.scheme.lowercaseString hasPrefix:@"http"];
+            NSDictionary *options = web ? @{UIApplicationOpenURLOptionUniversalLinksOnly: @YES} : @{};
+            [UIApplication.sharedApplication openURL:url options:options completionHandler:^(BOOL success) {
+                if (success) {
+                    printf("🔥 AutoReload: opened %s\n", openURL);
+                } else {
+                    printf("🔥 AutoReload: couldn't open %s: %s\n", openURL, web
+                           ? "it isn't a universal link of an installed app"
+                           : "no app handles its scheme (add it to CFBundleURLTypes in Info.plist)");
+                }
+            }];
+        }];
+    }
     printf("🔥 AutoReload helper loaded: the visible screen reloads after each injection.\n");
 }
