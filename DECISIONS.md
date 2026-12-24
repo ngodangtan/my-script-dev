@@ -640,3 +640,30 @@ See also: [`PROGRESS.md`](PROGRESS.md) · [`HOT_RELOAD.md`](HOT_RELOAD.md)
   - **Hiding from everyone but the app's executable**: code InjectionNext recompiles from the app runs from other dylibs and must get the same answer as the app.
 - **Consequences.** The common checks behave as under ⌘R. Not covered: `objc_getClassList`/`objc_copyClassList`, `Bundle.allFrameworks`, `dlopen`/`dlsym` checks, or Swift metadata lookups for XCTest types. InjectionNext's own test injection still sees XCTest. Depends on InjectionNext and XCTest loading from the paths hotreload-ios passes (the bundle folder, the platform's Developer folder).
 
+
+## D38. Clean up on every exit, not only on `q`
+**Date:** 2026-12-24 (1.5.1)
+- **Context.** Only `q`/Ctrl-C/TERM ran `quit()`, which stops the app and removes the session's files (`prime/<pid>`, `<pid>.console.log`, `<pid>.new-files`). A closed terminal (SIGHUP), an error under `set -e`, or `exit 1` after a start-up crash skipped it: `simctl launch` and `log-filter.pl` kept running, and the files stayed. The prime folder of the machine this was found on had 52 entries from sessions long gone.
+- **Decision.** `cleanup()` runs from an EXIT trap: it stops the app (`stop_app`) and removes the session's files, once. `quit()` only prints and exits; HUP joins INT and TERM. At start-up, `clean_stale_sessions` removes `<pid>` and `<pid>.*` entries of the prime folder whose process is gone (sessions killed with SIGKILL, or from before this change).
+- **Rejected.**
+  - **Cleaning up in each `die`/`exit` path:** easy to miss one, which is how the leftovers came about.
+  - **Leaving the app running when the script ends on an error:** a hot-reload app without its watcher looks fine but ignores saves; `q` already stops it, so every end now does.
+- **Consequences.** However the script ends, the app stops and nothing is left behind. Subshells don't run the EXIT trap (checked on bash 3.2), so `$(…)` and the process substitutions are unaffected. A SIGKILLed session's files are removed by the next session.
+
+## D39. Cache the build logs' compile commands per session
+**Date:** 2026-12-24 (1.5.1)
+- **Context.** `frontend_commands` unpacked every `.xcactivitylog` on each call. `wait_for_command` polls it up to 30 times, `explain_no_command` asks twice, and a build three times. On a big project each call takes seconds, so the 15 s wait could take minutes.
+- **Decision.** The commands are kept in `prime/<pid>.commands`, keyed by the logs' names, nanosecond mtimes and sizes (`stat -f '%N %Fm %z' | cksum`). A new, removed or rewritten log (including the command archive, D31) invalidates it. `primary_files [usable]` is the one place that extracts `-primary-file` paths (it replaces four copies). `usable` leaves out Compilation Caching commands, as `has_command` did.
+- **Rejected.**
+  - **Caching in a shell variable:** most callers run in `$(…)` subshells, which can't update the parent's variables.
+  - **Keying on the newest log only:** xcodebuild deletes old logs, which must invalidate the cache too.
+- **Consequences.** Repeated questions about the same logs cost one `cat`. The cache is a session file, removed by `cleanup` (D38).
+
+## D40. Offline tests, with the script sourceable
+**Date:** 2026-12-24 (1.5.1)
+- **Context.** There were no tests. Each change was checked by hand or with ad-hoc sourcing, and `log-filter.pl`, the part most exposed to upstream changes, had no fixtures.
+- **Decision.** `tests/run.sh` runs offline in about 15 s. It covers syntax, `log-filter.pl` fed sample InjectionNext output (status lines, retry de-duplication, hidden noise, new-file and no-command hand-off, priming), and the script's functions on fake build logs, file lists and folders (compile-command cache, archive, targets, own files, reports, session clean-up, the download and UDID guards, build vs install failure messages). It also builds the helper with `-Werror -Wall`. When sourced, `hotreload-ios.sh` stops before its traps and main `case`. The tests set `HOME` to a temporary folder, so the real cache is never touched.
+- **Rejected.**
+  - **A test framework (bats, shunit2):** another thing to install; a 20-line harness does the job.
+  - **Live tests in the suite:** they need a project, a new simulator and minutes per run; they stay manual (D11).
+- **Consequences.** Run `tests/run.sh` before every change. When InjectionNext's wording changes, add its new lines to the `log-filter.pl` cases. Live testing (D11) still covers what needs a simulator.

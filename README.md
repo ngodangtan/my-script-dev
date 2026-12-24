@@ -70,8 +70,10 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 | [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionNext's become one status line per save; also makes InjectionNext's ignored first change so your first save works |
 | [`XCTestGuard.m`](XCTestGuard.m) | Built into the helper: hides XCTest (which InjectionNext loads) from your app, so a "running unit tests?" check answers no, as under ⌘R. |
 | [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionNext's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
+| [`Interpose.h`](Interpose.h) | The `DYLD_INTERPOSE` macro the two guards share |
 | [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift), recreates the screen's view properties and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
+| [`tests/run.sh`](tests/run.sh) | Offline tests: syntax, `log-filter.pl` on sample InjectionNext output, the script's functions on fake build logs and file lists, the helper build. No simulator, build or download. |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log: why it works this way and which alternatives were rejected |

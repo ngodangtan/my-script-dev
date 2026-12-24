@@ -5,7 +5,7 @@ run as one command, **without adding anything to the project**. It was built fir
 ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-ios` as a global tool (steps 9–10).
 
 - **Started:** 2026-12-05
-- **Status:** ✅ Working and tested. Not committed yet.
+- **Status:** ✅ Working and tested. Committed in `~/Developer/hotreload-ios` (git); offline tests in `tests/run.sh`.
 - **User guide:** [`HOT_RELOAD.md`](HOT_RELOAD.md)
 - **Why things are done this way:** [`DECISIONS.md`](DECISIONS.md)
 
@@ -44,7 +44,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 | A `UITableViewController` on top keeps its list after a save, and shows changed cell code (D35) | ✅ Tested on a copy of the ShopRx workspace, Example app (1.4.1) |
 | Saving a file of another app or a target the app doesn't use says so instead of rebuilding and restarting (D36) | ✅ Tested offline on the ShopRx workspace (1.4.2) |
 | App code behind a `NSClassFromString("XCTestCase")` unit-test check runs, as under ⌘R (D37) | ✅ Tested live on a copy of the ShopRx workspace, scheme ShopRx-UAT (1.5.0) |
-| Version | **1.5.0** (`hotreload-ios --version`; D19) |
+| Offline tests (`tests/run.sh`, D40) | ✅ 52 checks pass, about 15 s, no simulator (1.5.1) |
+| Session files and the app cleaned up however the script ends: `q`, closed terminal, error (D38) | ✅ Tested live: `q`, SIGHUP during a rebuild; stale sessions removed at start-up (1.5.1) |
+| Version | **1.5.1** (`hotreload-ios --version`; D19) |
 | Tool folder under git | ✅ `~/Developer/hotreload-ios` is a git repo, remote `origin` = GitHub `my-script-dev` |
 
 ### Files
@@ -53,6 +55,9 @@ ShopRx sample app (`tools/hotreload/`) and then moved to `~/Developer/hotreload-
 |---|---|
 | `~/Developer/hotreload-ios/hotreload-ios.sh` | The `hotreload-ios` command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | `~/Developer/hotreload-ios/AutoReload.m` | Helper dylib (not part of any app). After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen; it skips SwiftUI screens. |
+| `~/Developer/hotreload-ios/log-filter.pl` | Folds InjectionNext's output into one status line per save; primes the first save |
+| `~/Developer/hotreload-ios/NetworkGuard.c`, `XCTestGuard.m`, `Interpose.h` | Built into the helper: the network guard (D16), XCTest hiding (D37), their shared `DYLD_INTERPOSE` macro |
+| `~/Developer/hotreload-ios/tests/run.sh` | Offline tests (D40) |
 | `~/Developer/hotreload-ios/install.sh` | Creates or removes the `~/.local/bin/hotreload-ios` symlink and runs `setup` |
 | `~/Developer/hotreload-ios/README.md` | Tool overview: install, use, keys, files, requirements |
 | `~/Developer/hotreload-ios/HOT_RELOAD.md` | Full user guide |
@@ -740,6 +745,33 @@ Not tested: the affected app with 1.2.5.
 - **Changed.** New `XCTestGuard.m`, built into `AutoReload.dylib` (`ensure_helper`). It interposes `NSClassFromString`, `objc_getClass` and `objc_lookUpClass` and returns nil for names starting with `XCT`/`XCUI` unless the direct caller is InjectionNext's bundle or one of Xcode's XCTest libraries (`HOTRELOAD_XCTEST_DIR` = the simulator platform's Developer folder). It prints `🔥 AutoReload: hid XCTestCase from the app …` once. `HOTRELOAD_HIDE_XCTEST=0` turns it off (new env var: minor version).
 - **Tested** (live, a copy of the workspace in `~/hotreload-selftest-shoprx`, a new iPhone 17 Pro / iOS 27.2 simulator, `expect`): before, `isRunningUnitTests=true` and no print. After, launch printed the hide notice, `isRunningUnitTests=false` and the `AppEnvironment` print. Saving `AppEnvironment.swift` gave `Injected AppEnvironment.swift in 1.2s`. After `r` the edited print showed. With `HOTRELOAD_HIDE_XCTEST=0` (`launch`), `isRunningUnitTests=true` again. Helper builds with `-Werror -Wall`; `bash -n` passes. Copy, its DerivedData and the simulator deleted afterwards.
 
+## 2026-12-24: Tech-debt pass: clean-up on every exit, cached compile commands, offline tests (1.5.1, D38–D40)
+
+- **Reviewed** the whole tool for tech debt. Fixed:
+  - **Leftovers when the script didn't end with `q`** (D38). A closed terminal, an error, or a start-up crash without a terminal left `simctl` and the filter running and the session files behind (52 stale entries in the real prime folder). Now an EXIT trap runs `cleanup` (stop the app, remove the files), HUP is trapped too, and `clean_stale_sessions` removes dead sessions' files at start-up.
+  - **Every build log unpacked on every question** (D39). `frontend_commands` is cached per session until a log changes. `primary_files [usable]` replaces four copies of the `-primary-file` pipeline.
+  - **Download into the wrong folder.** With `/Applications/InjectionNext.app` present but without the iOSInjection bundle (an old version), `ensure_injection` unpacked the release into `/Applications`. Now the installed app is only used if it has the bundle, the download only ever goes into the cache, and it is unpacked into a temporary folder first, so an interrupted unpack leaves no half app.
+  - **A wrong `--sim`/`SIM_ID`** failed silently (`simctl boot … || true`, then `bootstatus` exited without a message). Now it says `No available simulator with UDID …`. The `simctl list | grep -q` checks no longer use `-q`, which could make `pipefail` report a false "not booted".
+  - **"Build failed" after a failed install.** `build_and_install` names which step failed.
+  - **Duplication.** `parse_list`/`list_files`/`list_has` replace five copies of the target and module parsing and about ten of the file-list unescaping. `in_build` merged into `in_built_target` (`$2` = answer without lists). `write_report` replaces the two copies of report writing and pruning. `Interpose.h` holds the `DYLD_INTERPOSE` macro both guards copied. `other_scheme_target` runs once per file instead of twice.
+  - **No tests** (D40). Added `tests/run.sh`. The script now stops before its traps and main `case` when sourced.
+  - **Repo.** Removed the stray empty `o/` folder.
+- **Tested:**
+
+| Test | Result |
+|---|---|
+| `tests/run.sh` | ✅ 52 passed, 0 failed (≈15 s) |
+| The suite catches breakage (scratch copy: `primary_files usable` filter removed; `log-filter.pl` per-file dedupe removed) | ✅ 2 failures, the matching checks |
+| Live, copy of ShopRx in `~/hotreload-selftest-techdebt`, new iPhone 17 Pro simulator, `expect`: build, launch, save `HomeViewController.swift`, `r`, `q` | ✅ `Injected HomeViewController.swift in 1.6s`, `Hot reload ready` after `r`; after `q` the prime folder was empty (52 stale entries removed), the app stopped, no `simctl`/filter left |
+| Live (iOS 26.5): `kill -SEGV` the app after 16 s | ✅ `Why: The app crashed (SIGSEGV)`, report saved with the shared header, restarted, `Hot reload ready` |
+| Live: save a new `.swift` file that's in no target | ✅ `Cause: No target built … compiles HotreloadTestOrphan.swift`, `nocommand-` report saved, rebuild without crash |
+| Live: SIGHUP to the script during that rebuild | ✅ `Stopping` once the build finished; app stopped, session files removed, no processes left |
+| Helper with `Interpose.h` builds with `-Werror -Wall` (arm64 + x86_64, `__interpose` section present) | ✅ |
+| Not run live: the download guard, the bad-UDID message, the install-failure message | ✅ covered offline by `tests/run.sh` |
+
+- **Incident during the live test.** The first crash test used `pkill -SEGV -f '<UDID>.*ShopRx.app/ShopRx'` from `expect`'s `sh -c`, which matches that `sh` too. Right after it, CoreSimulatorService reported `Connection interrupted`, and the iOS 27.2 runtime cryptexes showed `Mounted: NO` and dropped out of `simctl list runtimes`. Whether the pkill caused that is unclear. The rest ran on iOS 26.5, and the crash was sent to the app's own pid from `launchctl list` in the simulator (more precise than `pkill -f`; use that from now on). The runtimes were listed again by themselves about 15 minutes later.
+- Copy, its DerivedData, both test simulators and the test reports were deleted afterwards.
+
 ## Known limitations
 
 - **Simulator only.** Real devices need code in the app.
@@ -770,3 +802,9 @@ Not tested: the affected app with 1.2.5.
 - [x] Move to [InjectionNext](https://github.com/johnno1962/InjectionNext) (D18).
 - [ ] Optional: tag releases in git (`v1.0.0`). Not done; waits for the user.
 - [ ] When InjectionNext publishes a release after 2.0.2RC6: pin its hashes and re-check its messages against `log-filter.pl`.
+- [ ] Tech debt left from the 2026-12-24 review (needs a decision or a live run):
+  - Move the five embedded Python programs (`list_app_schemes`, the build-settings reader, `list_simulators`, `find_source_dirs`, `crash_report`) into `.py` files next to the script, so they can be linted and tested on their own; consider splitting `hotreload-ios.sh` (≈2,200 lines) by its `MARK:` sections.
+  - Drop the migration shims (`.hotreload` file name, `InjectionIII-cli` cache, old `hotreload` link): a major version (D19).
+  - `ARRefreshViewProperties` scans every loaded image's symbols once per class in the hierarchy, on every injection; one pass per injection would do. Needs a live check.
+  - `ARPropertyName` matches by `NSStringFromClass`, which is mangled for nested and generic Swift classes, so their view properties aren't recreated.
+  - CI: run `tests/run.sh` on a macOS runner for each push.

@@ -27,11 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define DYLD_INTERPOSE(replacement, replacee) \
-    __attribute__((used)) static const struct { const void *r; const void *e; } \
-    interpose_##replacee __attribute__((section("__DATA,__interpose"))) = \
-        { (const void *)(unsigned long)&replacement, (const void *)(unsigned long)&replacee };
+#include "Interpose.h"
 
 static int hide = 1;
 static const char *injection_dir = "/iOSInjection.bundle/";

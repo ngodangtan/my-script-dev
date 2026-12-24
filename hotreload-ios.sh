@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # This tool's version (semantic versioning, see DECISIONS.md D19). Bump it with every change you release.
-TOOL_VERSION="1.5.0"
+TOOL_VERSION="1.5.1"
 
 log() { printf '\033[1;35m▸ %s\033[0m\n' "$*"; }
 err() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; }
@@ -130,7 +130,9 @@ INJECTION_VERSION="${INJECTION_VERSION:-$PINNED_VERSION}"
 CACHE_DIR="$HOME/Library/Caches/InjectionNext-cli"
 OLD_CACHE_DIR="$HOME/Library/Caches/InjectionIII-cli"   # used before the move to InjectionNext
 if [[ -z "${INJECTION_APP:-}" ]]; then
-    if [[ -d /Applications/InjectionNext.app ]]; then
+    # An installed InjectionNext.app only if it has the bundle (an old one may not):
+    # ensure_injection only downloads into the cache folder.
+    if [[ -f /Applications/InjectionNext.app/Contents/Resources/iOSInjection.bundle/iOSInjection ]]; then
         INJECTION_APP=/Applications/InjectionNext.app
     else
         INJECTION_APP="$CACHE_DIR/$INJECTION_VERSION/InjectionNext.app"
@@ -162,6 +164,37 @@ choose() {
 
 is_interactive() { [[ -t 0 && -t 1 ]]; }
 
+# A path under your home folder written as ~/…, to keep messages short.
+short_path() {
+    if [[ "$1" == "$HOME/"* ]]; then printf '~/%s' "${1#"$HOME"/}"; else printf '%s' "$1"; fi
+}
+
+# Reports (why the app stopped, D23; why a file has no compile command, D30).
+REPORTS_DIR="$CACHE_DIR/reports"
+REPORTS_KEPT=20
+
+# Saves a report and prints its summary, indented, with the report's path.
+#   $1 = file name suffix   $2 = title   $3 = summary
+# The report's own lines come on stdin, after a common header. Only the newest
+# REPORTS_KEPT reports are kept.
+write_report() {
+    local name="$1" title="$2" summary="$3" report
+    mkdir -p "$REPORTS_DIR"
+    report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-$name.txt"
+    {
+        echo "hotreload-ios: $title"
+        echo
+        echo "Date:          $(date '+%Y-%m-%d %H:%M:%S %z')"
+        echo "Tool:          hotreload-ios $TOOL_VERSION · InjectionNext $INJECTION_VERSION ($INJECTION_APP)"
+        echo "Xcode:         $(xcodebuild -version 2>/dev/null | paste -sd' ' - || true)"
+        cat
+    } > "$report"
+    { ls -t "$REPORTS_DIR"/*.txt 2>/dev/null || true; } | tail -n +$((REPORTS_KEPT + 1)) \
+        | while IFS= read -r old; do rm -f "$old"; done
+    sed 's/^/   /' <<<"$summary" >&2
+    printf '   Details:      %s\n' "$(short_path "$report")" >&2
+}
+
 # MARK: - InjectionNext + helper
 
 # Standalone mode (used here, with no InjectionNext.app running) is only tested
@@ -186,12 +219,16 @@ check_injection_app_not_running() {
 
 ensure_injection() {
     if [[ -f "$INJECTION_LIB" ]]; then return; fi
+    # Only ever download into the cache: a copy elsewhere (INJECTION_APP) is yours.
+    [[ "$INJECTION_APP" == "$CACHE_DIR/$INJECTION_VERSION/InjectionNext.app" ]] \
+        || die "No iOSInjection bundle in $INJECTION_APP. Reinstall it, or unset INJECTION_APP to use the download in $CACHE_DIR."
     log "Downloading InjectionNext $INJECTION_VERSION → $(dirname "$INJECTION_APP")"
     local dest; dest="$(dirname "$INJECTION_APP")"
     mkdir -p "$dest"
-    local zip="$dest/InjectionNext.zip" expected actual
+    local zip="$dest/InjectionNext.zip" unpacked expected actual
     curl -fL --proto '=https' --tlsv1.2 --progress-bar -o "$zip" \
-        "https://github.com/johnno1962/InjectionNext/releases/download/$INJECTION_VERSION/InjectionNext.zip"
+        "https://github.com/johnno1962/InjectionNext/releases/download/$INJECTION_VERSION/InjectionNext.zip" \
+        || { rm -f "$zip"; die "Couldn't download InjectionNext $INJECTION_VERSION. Check the network and try again."; }
     # Check the download before unpacking it.
     expected="$(known_zip_sha256 "$INJECTION_VERSION")"
     if [[ -n "$expected" ]]; then
@@ -201,9 +238,15 @@ ensure_injection() {
             die "The InjectionNext download doesn't match the published release (SHA-256 $actual, expected $expected). Nothing was installed."
         fi
     fi
-    ditto -x -k "$zip" "$dest"
-    rm -f "$zip"
-    [[ -f "$INJECTION_LIB" ]] || die "iOSInjection bundle not found in $INJECTION_APP"
+    # Unpack next to it, then move the app in, so an interrupted unpack leaves no half app.
+    unpacked="$(mktemp -d "$dest/.unpack.XXXXXX")"
+    if ! ditto -x -k "$zip" "$unpacked" || [[ ! -f "$unpacked/InjectionNext.app/Contents/Resources/iOSInjection.bundle/iOSInjection" ]]; then
+        rm -rf "$unpacked" "$zip"
+        die "iOSInjection bundle not found in the InjectionNext $INJECTION_VERSION download. Nothing was installed."
+    fi
+    rm -rf "$INJECTION_APP"
+    mv "$unpacked/InjectionNext.app" "$INJECTION_APP"
+    rm -rf "$unpacked" "$zip"
 }
 
 # MARK: - Security checks on InjectionNext
@@ -289,7 +332,7 @@ verify_injection() {
 
 ensure_helper() {
     local srcs=("$TOOL_DIR/AutoReload.m" "$TOOL_DIR/NetworkGuard.c" "$TOOL_DIR/XCTestGuard.m") src fresh=1
-    for src in "${srcs[@]}"; do
+    for src in "${srcs[@]}" "$TOOL_DIR/Interpose.h"; do
         [[ -f "$HELPER_LIB" && "$HELPER_LIB" -nt "$src" ]] || fresh=0
     done
     (( fresh )) && return 0
@@ -675,13 +718,19 @@ ensure_simulator() {
         SIM_ID="${line%%|*}"
     fi
 
-    if ! xcrun simctl list devices booted | grep -q "$SIM_ID"; then
-        log "Booting $(xcrun simctl list devices | grep "$SIM_ID" | sed -E 's/^ +//; s/ \(Shutdown\)//')"
+    # Read whole lists: `grep -q` could end simctl with SIGPIPE, which pipefail
+    # turns into "not found".
+    local devices; devices="$(xcrun simctl list devices available)"
+    grep -F -- "($SIM_ID)" <<<"$devices" >/dev/null \
+        || die "No available simulator with UDID $SIM_ID (from --sim, SIM_ID or .hotreload-ios). List them with: xcrun simctl list devices available"
+    if ! xcrun simctl list devices booted | grep -F -- "$SIM_ID" >/dev/null; then
+        log "Booting $(grep -F -- "$SIM_ID" <<<"$devices" | sed -E 's/^ +//; s/ \(Shutdown\)//')"
         xcrun simctl boot "$SIM_ID" 2>/dev/null || true
         open_simulator_window
     fi
-    xcrun simctl bootstatus "$SIM_ID" -b >/dev/null
-    log "Simulator: $(xcrun simctl list devices | grep "$SIM_ID" | sed -E 's/^ +//')"
+    xcrun simctl bootstatus "$SIM_ID" -b >/dev/null \
+        || die "Simulator $SIM_ID didn't finish booting. Try again, or pick another one with --sim."
+    log "Simulator: $(xcrun simctl list devices | grep -F -- "$SIM_ID" | sed -E 's/^ +//')"
 }
 
 # MARK: - Build
@@ -752,18 +801,33 @@ built_targets() {
     fi
 }
 
+# Sets LIST_TARGET and LIST_MODULE from a .SwiftFileList path:
+# <intermediates>/<Project>.build/<Config>-iphonesimulator/<Target>.build (a
+# Swift package's: <Target>-t.build)/Objects-normal/<arch>/<Module>.SwiftFileList.
+# Sets variables instead of printing, so the loops over every list don't fork.
+LIST_TARGET="" LIST_MODULE=""
+parse_list() {
+    LIST_TARGET="${1%/Objects-normal/*}"; LIST_TARGET="${LIST_TARGET##*/}"
+    LIST_TARGET="${LIST_TARGET%.build}"; LIST_TARGET="${LIST_TARGET%-t}"
+    LIST_MODULE="${1##*/}"; LIST_MODULE="${LIST_MODULE%.SwiftFileList}"
+}
+# The files of file list $1, one per line (Xcode escapes spaces and backslashes in it).
+list_files() { sed -E 's/\\(.)/\1/g' "$1"; }
+# Whether file list $1 has file $2. grep reads to the end (no -q): with pipefail,
+# an early exit would make sed fail on the closed pipe and turn a match into "no".
+list_has() { list_files "$1" | grep -Fx -- "$2" >/dev/null; }
+
 # The Swift file lists, one per target and architecture, of the targets the
 # last build built (any configuration). If the log names no targets (other
 # Xcode wording), those of this configuration.
 all_file_lists() {
-    local list target
+    local list
     built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
-        target="${list%/Objects-normal/*}"; target="${target##*/}"
-        target="${target%.build}"; target="${target%-t}"
+        parse_list "$list"
         if [[ -n "$BUILT_TARGETS" ]]; then
-            if grep -Fxq -- "$target" <<<"$BUILT_TARGETS"; then printf '%s\n' "$list"; fi
+            if grep -Fxq -- "$LIST_TARGET" <<<"$BUILT_TARGETS"; then printf '%s\n' "$list"; fi
         elif [[ "$list" == */"$CONFIG_DIR"/* ]]; then
             printf '%s\n' "$list"
         fi
@@ -775,13 +839,13 @@ all_file_lists() {
 # of the workspace, Swift packages). Without target names in the log, only the
 # app target and the frameworks embedded in the app.
 built_swift_files() {
-    local list module
+    local list
     built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
-        module="${list##*/}"; module="${module%.SwiftFileList}"
-        if [[ -n "$BUILT_TARGETS" || "$module" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$module.framework" ]]; then
-            sed -E 's/\\(.)/\1/g' "$list" | L="$list" perl -pe 's/^/$ENV{L}\t/'
+        parse_list "$list"
+        if [[ -n "$BUILT_TARGETS" || "$LIST_MODULE" == "$APP_MODULE" || -d "$APP_PATH/Frameworks/$LIST_MODULE.framework" ]]; then
+            list_files "$list" | L="$list" perl -pe 's/^/$ENV{L}\t/'
         fi
     done < <(all_file_lists) || true
 }
@@ -865,10 +929,34 @@ own_swift_files() {
 }
 
 # The logged swift-frontend commands of every build log, one per line.
+# Unpacking every log takes seconds on a big project, and callers ask often
+# (wait_for_command polls it), so the result is kept in COMMANDS_CACHE until a
+# log is added, removed or changed (name, mtime to the nanosecond, size).
+COMMANDS_CACHE="$CACHE_DIR/prime/$$.commands"
 frontend_commands() {
+    local key f tmp
+    key="$(stat -f '%N %Fm %z' "$LOGS_DIR"/*.xcactivitylog 2>/dev/null | cksum || true)"
+    if [[ -f "$COMMANDS_CACHE" && -f "$COMMANDS_CACHE.key" && "$(cat "$COMMANDS_CACHE.key")" == "$key" ]]; then
+        cat "$COMMANDS_CACHE"
+        return 0
+    fi
+    mkdir -p "${COMMANDS_CACHE%/*}"
+    tmp="$(mktemp "$COMMANDS_CACHE.XXXXXX")" || return 0
     for f in "$LOGS_DIR"/*.xcactivitylog; do
-        [[ -f "$f" ]] && gunzip -c "$f" 2>/dev/null
-    done | tr '\r' '\n' | grep -a 'swift-frontend -frontend' || true
+        if [[ -f "$f" ]]; then gunzip -c "$f" 2>/dev/null || true; fi
+    done | tr '\r' '\n' | { grep -a 'swift-frontend -frontend' || true; } > "$tmp"
+    mv -f "$tmp" "$COMMANDS_CACHE"
+    printf '%s\n' "$key" > "$COMMANDS_CACHE.key"
+    cat "$COMMANDS_CACHE"
+}
+
+# The files that are the -primary-file of a logged command, unescaped, one per
+# line (once per command). $1 = usable: only commands InjectionNext can use,
+# not those compiled with Compilation Caching (D29).
+primary_files() {
+    frontend_commands | if [[ "${1:-}" == usable ]]; then grep -avF 'llvmcas://'; else cat; fi \
+        | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
+        | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' || true
 }
 
 # Sets MISSING_FILES to those files that are the -primary-file of none of the
@@ -887,13 +975,12 @@ MISSING_FILES=""
 WMO_FILES=""
 WMO_MODULES=""
 check_compile_commands() {
-    local files commands primary missing list module
+    local files commands primary missing list
     MISSING_FILES=""; WMO_FILES=""; WMO_MODULES=""
     files="$(own_swift_files)"
     [[ -n "$files" ]] || return 0
     commands="$(frontend_commands)"
-    primary="$(grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' <<<"$commands" \
-               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | sort -u || true)"
+    primary="$(primary_files | sort -u)"
     missing="$(grep -Fxv -f <(printf '%s\n' "$primary") <<<"$files" || true)"
     [[ -n "$missing" ]] || return 0
     # Modules with a whole-module command and no -primary-file command in any log
@@ -905,9 +992,9 @@ check_compile_commands() {
     if [[ -n "$WMO_MODULES" ]]; then
         while IFS= read -r list; do
             [[ -n "$list" ]] || continue
-            module="${list##*/}"; module="${module%.SwiftFileList}"
-            if grep -Fxq -- "$module" <<<"$WMO_MODULES"; then
-                WMO_FILES+="$(sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -f <(printf '%s\n' "$missing") || true)"$'\n'
+            parse_list "$list"
+            if grep -Fxq -- "$LIST_MODULE" <<<"$WMO_MODULES"; then
+                WMO_FILES+="$(list_files "$list" | grep -Fx -f <(printf '%s\n' "$missing") || true)"$'\n'
             fi
         done < <(all_file_lists)
         WMO_FILES="$(sed '/^$/d' <<<"$WMO_FILES" | sort -u)"
@@ -922,8 +1009,8 @@ warn_wmo_files() {
     local modules
     modules="$(while IFS= read -r list; do
                    [[ -n "$list" ]] || continue
-                   if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -f <(printf '%s\n' "$WMO_FILES") >/dev/null; then
-                       m="${list##*/}"; printf '%s\n' "${m%.SwiftFileList}"
+                   if list_files "$list" | grep -Fx -f <(printf '%s\n' "$WMO_FILES") >/dev/null; then
+                       parse_list "$list"; printf '%s\n' "$LIST_MODULE"
                    fi
                done < <(all_file_lists) | sort -u | paste -sd, - | sed 's/,/, /g')"
     err "${modules:-Some modules} still compile whole-module (SWIFT_OPTIMIZATION_LEVEL = -Owholemodule, or -wmo in OTHER_SWIFT_FLAGS), so their $(wc -l <<<"$WMO_FILES" | tr -d ' ') file(s) can't be hot reloaded. Choose another Optimization Level for that target's $CONFIG_NAME configuration."
@@ -940,12 +1027,10 @@ other_scheme_lists() {
     built_targets
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
-        target="${list%/Objects-normal/*}"; target="${target##*/}"
-        target="${target%.build}"; target="${target%-t}"
-        module="${list##*/}"; module="${module%.SwiftFileList}"
-        if ! grep -Fxq -- "$target" <<<"$BUILT_TARGETS" \
-           && [[ -n "$(sed -E 's/\\(.)/\1/g' "$list" | own_paths)" ]]; then
-            cand+="$target	$module	$list"$'\n'   # has files of yours (not only Pods/)
+        parse_list "$list"
+        if ! grep -Fxq -- "$LIST_TARGET" <<<"$BUILT_TARGETS" \
+           && [[ -n "$(list_files "$list" | own_paths)" ]]; then
+            cand+="$LIST_TARGET	$LIST_MODULE	$list"$'\n'   # has files of yours (not only Pods/)
         fi
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
     [[ -n "$cand" ]] || return 0
@@ -960,7 +1045,7 @@ other_scheme_lists() {
             if [[ -d "$APP_PATH/Frameworks/$module.framework" ]] || grep -Fxq -- "$module" <<<"$imports"; then
                 picked+="$list"$'\n'; added=1
                 printf '%s\t%s\n' "$target" "$list"
-                imports+=$'\n'"$(sed -E 's/\\(.)/\1/g' "$list" | own_paths | swift_imports)"
+                imports+=$'\n'"$(list_files "$list" | own_paths | swift_imports)"
             fi
         done <<<"$cand"
     done
@@ -996,10 +1081,9 @@ other_scheme_missing() {
     find_source_dirs
     lines="$(other_scheme_lists)"
     [[ -n "$lines" ]] || return 0
-    primary="$(frontend_commands | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
-               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | sort -u || true)"
+    primary="$(primary_files | sort -u)"
     while IFS=$'\t' read -r target list; do
-        sed -E 's/\\(.)/\1/g' "$list" | own_paths \
+        list_files "$list" | own_paths \
             | grep -Fxv -f <(printf '%s\n' "$primary") | sed "s/^/$target	/" || true
     done <<<"$lines" | sort -u
 }
@@ -1186,37 +1270,37 @@ stop_app() {
 restart_app() {
     stop_app
     rm -f "$NEW_FILES"   # requests from the old launch; this build covers them
-    if build_app && install_app; then
-        start_app
-    else
+    build_and_install || return 1
+    start_app
+}
+
+# Builds and installs the app; on failure says which of the two failed and returns non-zero.
+build_and_install() {
+    if ! build_app; then
         err "Build failed. Fix the code, save, then press r."
+        return 1
+    fi
+    if ! install_app; then
+        err "Couldn't install the app in the Simulator (see above). Press r to try again."
         return 1
     fi
 }
 
-# Is this file compiled by the last build (into the app or any target it builds)?
-# Answers from the targets' file lists (only a build updates them); yes when
-# there's no list to check.
-in_build() {
-    local lists list
-    lists="$(all_file_lists)"
-    [[ -n "$lists" ]] || return 0
-    # grep reads to the end (no -q): with pipefail, an early exit would make the
-    # next sed fail on the closed pipe and turn a match into "no".
-    while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
-}
-# Whether a build log has a -primary-file command for $1 (paths unescaped, so
-# any character Xcode escapes matches)
-has_command() {
-    frontend_commands | grep -avF 'llvmcas://' | grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' \
-        | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | grep -Fx -- "$1" >/dev/null
-}
-# Whether $1 is in the file list of a target the app's build compiles
+# Whether $1 is compiled by the app's last build (into the app or any target it
+# builds). Answers from the targets' file lists (only a build updates them).
+# $2 = the answer when there's no list to check: yes or no (default).
 in_built_target() {
     local lists list
     lists="$(all_file_lists)"
-    [[ -n "$lists" ]] || return 1
-    while IFS= read -r list; do sed -E 's/\\(.)/\1/g' "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
+    if [[ -z "$lists" ]]; then
+        if [[ "${2:-no}" == yes ]]; then return 0; else return 1; fi
+    fi
+    # grep reads to the end (no -q), see list_has.
+    while IFS= read -r list; do list_files "$list"; done <<<"$lists" | grep -Fx -- "$1" >/dev/null
+}
+# Whether a build log has a -primary-file command for $1 that InjectionNext can use
+has_command() {
+    primary_files usable | grep -Fx -- "$1" >/dev/null
 }
 
 # Waits (up to 15 s) until a build log has a command with $1 as -primary-file:
@@ -1245,7 +1329,7 @@ other_scheme_target() {
     local target list
     while IFS=$'\t' read -r target list; do
         [[ -n "$list" ]] || continue
-        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$1" >/dev/null; then
+        if list_has "$list" "$1"; then
             printf '%s\n' "$target"; return 0
         fi
     done < <(other_scheme_lists)
@@ -1255,15 +1339,15 @@ other_scheme_target() {
 # (another app, an unused framework, tests). Empty if the build log names no
 # targets.
 unbuilt_target_of() {
-    local list t first=""
+    local list first=""
     built_targets
     [[ -n "$BUILT_TARGETS" ]] || return 0
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
-        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$1" >/dev/null; then
-            t="${list%/Objects-normal/*}"; t="${t##*/}"; t="${t%.build}"; t="${t%-t}"
-            if grep -Fxq -- "$t" <<<"$BUILT_TARGETS"; then return 0; fi
-            if [[ -z "$first" ]]; then first="$t"; fi
+        if list_has "$list" "$1"; then
+            parse_list "$list"
+            if grep -Fxq -- "$LIST_TARGET" <<<"$BUILT_TARGETS"; then return 0; fi
+            if [[ -z "$first" ]]; then first="$LIST_TARGET"; fi
         fi
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
     if [[ -n "$first" ]]; then printf '%s\n' "$first"; fi
@@ -1284,23 +1368,21 @@ project_changed_since_build() {
 # Why InjectionNext has no compile command for $1: prints a short block and
 # saves the details to the reports folder (D30). $2 = what the script does next.
 explain_no_command() {
-    local f="$1" next="$2" esc="${1// /\\ }" lists="" list t m target="" module="" commands
-    local in_build="no" used="no" scheme="" primary usable named cached=0 wmo=0 logs report summary
+    local f="$1" next="$2" esc="${1// /\\ }" lists="" list target="" module="" commands
+    local in_build="no" used="no" scheme="" primary usable named cached=0 wmo=0 logs summary
     local facts cause fix name inj_dirs
     while IFS= read -r list; do
         [[ -n "$list" ]] || continue
-        if sed -E 's/\\(.)/\1/g' "$list" | grep -Fx -- "$f" >/dev/null; then
+        if list_has "$list" "$f"; then
             lists+="$list"$'\n'
-            t="${list%/Objects-normal/*}"; t="${t##*/}"; t="${t%.build}"; t="${t%-t}"
-            m="${list##*/}"; m="${m%.SwiftFileList}"
-            if [[ -z "$target" ]]; then target="$t"; module="$m"; fi
+            parse_list "$list"
+            if [[ -z "$target" ]]; then target="$LIST_TARGET"; module="$LIST_MODULE"; fi
         fi
     done < <(compgen -G "$SWIFT_FILE_LISTS_GLOB" || true)
     built_targets
     commands="$(frontend_commands)"
     logs="$(compgen -G "$LOGS_DIR/*.xcactivitylog" | grep -c . || true)"
-    primary="$(grep -aoE -- '-primary-file ([^ \\]|\\.)+\.swift( |$)' <<<"$commands" \
-               | sed -E 's/^-primary-file //; s/ $//; s/\\(.)/\1/g' | grep -Fxc -- "$f" || true)"
+    primary="$(primary_files | grep -Fxc -- "$f" || true)"
     usable=0; if has_command "$f"; then usable=1; fi
     named="$(grep -aFc -- "$esc" <<<"$commands" || true)"
     if [[ -n "$module" ]]; then
@@ -1363,14 +1445,7 @@ explain_no_command() {
         fix="A build with hotreload-ios's flags fixes it (it runs by itself; press r if it doesn't)."
     fi
     summary="Cause:        $cause"$'\n'"Fix:          $fix"$'\n'"Now:          $next"
-    mkdir -p "$REPORTS_DIR"
-    report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-nocommand-$(basename "$f" .swift).txt"
     {
-        echo "hotreload-ios: why InjectionNext has no compile command for a file"
-        echo
-        echo "Date:          $(date '+%Y-%m-%d %H:%M:%S %z')"
-        echo "Tool:          hotreload-ios $TOOL_VERSION · InjectionNext $INJECTION_VERSION ($INJECTION_APP)"
-        echo "Xcode:         $(xcodebuild -version 2>/dev/null | paste -sd' ' - || true)"
         echo "Project:       $CONTAINER · scheme $SCHEME_NAME ($CONFIG_NAME) · target $TARGET_NAME"
         echo "App:           $APP_PATH"
         echo "Logs:          $LOGS_DIR"
@@ -1397,13 +1472,8 @@ explain_no_command() {
             echo "== Compile commands of module $module (first 3, cut to 600 characters) =="
             grep -aF -- " -module-name $module " <<<"$commands" | head -3 | cut -c1-600 || true
         fi
-    } > "$report"
-    ls -t "$REPORTS_DIR"/*.txt 2>/dev/null | tail -n +$((REPORTS_KEPT + 1)) \
-        | while IFS= read -r i; do rm -f "$i"; done || true
-    sed 's/^/   /' <<<"$summary" >&2
-    printf '   Details:      %s\n' "$(short_path "$report")" >&2
+    } | write_report "nocommand-$(basename "$f" .swift)" "why InjectionNext has no compile command for a file" "$summary"
 }
-
 
 # A saved .swift file InjectionNext has no compile command for can't be injected:
 # a new or renamed file, or a file of a framework whose last build was ⌘R's.
@@ -1414,7 +1484,7 @@ explain_no_command() {
 restart_for_new_files() {
     [[ -s "$NEW_FILES" ]] || return 0
     sleep 1   # Xcode may still be writing the project file; renames save several files
-    local files f restart="" inject="" name t
+    local files f restart="" inject="" name t other
     files="$(sort -u "$NEW_FILES")"
     rm -f "$NEW_FILES"
     while IFS= read -r f; do
@@ -1422,11 +1492,11 @@ restart_for_new_files() {
         name="$(basename "$f")"
         if ! is_own_path "$f"; then
             err "$name isn't in the last build (it's outside the project folder and the development pods and packages it builds). Press r to rebuild, then save again."
-        elif [[ -n "$(other_scheme_target "$f")" ]] && ! grep -Fxq -- "$f" <<<"$REBUILT_FOR"; then
+        elif ! grep -Fxq -- "$f" <<<"$REBUILT_FOR" && other="$(other_scheme_target "$f")" && [[ -n "$other" ]]; then
             # A framework another scheme builds: build that scheme (no restart),
             # then touch the file so InjectionNext tries again (D28)
             REBUILT_FOR+="$f"$'\n'
-            if build_other_schemes "$(other_scheme_target "$f")	$f" && wait_for_command "$f"; then
+            if build_other_schemes "$other	$f" && wait_for_command "$f"; then
                 resave "$f"
             else
                 explain_no_command "$f" "nothing; save again or press r"
@@ -1480,7 +1550,7 @@ restart_for_new_files() {
     restart_app || return 0
     while IFS= read -r f; do
         [[ -n "$f" ]] || continue
-        if ! in_build "$f"; then
+        if ! in_built_target "$f" yes; then
             NOT_IN_TARGET+="$f"$'\n'
             err "$(basename "$f") isn't compiled by scheme $SCHEME_NAME (not in the app target or a target it builds), so it can't be hot reloaded. $(add_to_target_hint "$f")"
             explain_no_command "$f" "nothing (the rebuild didn't compile it)"
@@ -1513,13 +1583,7 @@ add_to_target_hint() {
 #     or termination by the system) and launchd's exit status (from runningboardd)
 #   - the crash report in ~/Library/Logs/DiagnosticReports (written ~10 s after a crash)
 #   - the app's unfiltered console output (CONSOLE_LOG)
-REPORTS_DIR="$CACHE_DIR/reports"
-REPORTS_KEPT=20
-
-# A path under your home folder written as ~/…, to keep messages short.
-short_path() {
-    if [[ "$1" == "$HOME/"* ]]; then printf '~/%s' "${1#"$HOME"/}"; else printf '%s' "$1"; fi
-}
+# The report goes to REPORTS_DIR (write_report).
 
 # Reads crash reports (.ips files: a JSON header line, then a JSON body).
 #   find BUNDLE_ID PID SINCE  newest report of that app process written since SINCE (epoch s)
@@ -1627,7 +1691,7 @@ diagnose_stop() {
     local status="$1" elapsed="$2" early="$3"
     local pid="" running="" all_log="" end_log="" app_log="" context="" pending="" launchd=""
     local exit_code="" signal="" crashed="" reason="" hint="" launch_error="" output_line=""
-    local crash="" exception="" message="" where="" injection="" key value i report summary exe
+    local crash="" exception="" message="" where="" injection="" key value i summary exe
     err "The app stopped ${elapsed}s after launching."
 
     # Is the app in fact still running? Then only simctl ended.
@@ -1763,14 +1827,7 @@ diagnose_stop() {
     if [[ -n "$where" ]]; then summary+=$'\n'"Crashed in:   $where"; fi
     if [[ -n "$crash" ]]; then summary+=$'\n'"Crash report: $(short_path "$crash")"; fi
 
-    mkdir -p "$REPORTS_DIR"
-    report="$REPORTS_DIR/$(date +%Y-%m-%d-%H%M%S)-$BUNDLE_ID.txt"
     {
-        echo "hotreload-ios: why the app stopped"
-        echo
-        echo "Date:          $(date '+%Y-%m-%d %H:%M:%S %z')"
-        echo "Tool:          hotreload-ios $TOOL_VERSION · InjectionNext $INJECTION_VERSION ($INJECTION_APP)"
-        echo "Xcode:         $(xcodebuild -version 2>/dev/null | paste -sd' ' - || true)"
         echo "macOS:         $(sw_vers -productVersion 2>/dev/null || true) ($(uname -m))"
         echo "Simulator:     $(xcrun simctl list devices 2>/dev/null \
                                | awk -v id="$SIM_ID" '/^-- / { rt = $0 } index($0, id) { sub(/^ +/, ""); print $0 " " rt }' || true)"
@@ -1802,13 +1859,7 @@ diagnose_stop() {
         echo
         echo "== Simulator log: errors and faults from the app process =="
         echo "${app_log:-(none)}"
-    } > "$report"
-    # Keep the newest reports only.
-    ls -t "$REPORTS_DIR"/*.txt 2>/dev/null | tail -n +$((REPORTS_KEPT + 1)) \
-        | while IFS= read -r i; do rm -f "$i"; done || true
-
-    sed 's/^/   /' <<<"$summary" >&2
-    printf '   Details:      %s\n' "$(short_path "$report")" >&2
+    } | write_report "$BUNDLE_ID" "why the app stopped" "$summary"
 }
 
 # Watches the keyboard and the app until you quit:
@@ -1841,10 +1892,7 @@ watch_app() {
                 diagnose_stop "$status" "$elapsed" 1
                 err "The app stopped within ${CRASH_WINDOW}s of launching, so it isn't restarted automatically (to avoid a crash loop)."
                 err "Fix the cause above, save, then press r."
-                if (( ! interactive )); then
-                    rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG"
-                    exit 1
-                fi
+                if (( ! interactive )); then exit 1; fi   # cleanup removes the session's files
             else
                 diagnose_stop "$status" "$elapsed" ""
                 err "Restarting…"
@@ -1855,12 +1903,31 @@ watch_app() {
 }
 
 quit() {
-    trap - INT TERM
+    trap - HUP INT TERM
     echo
     log "Stopping"
+    exit 0   # cleanup (the EXIT trap) stops the app and removes the session's files
+}
+
+# However the script ends (q, Ctrl-C, a closed terminal, an error): stop the app
+# it launched and remove this session's files. Runs once; subshells don't run it.
+cleanup() {
+    trap - EXIT
     stop_app
-    rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG"
-    exit 0
+    rm -rf "$PRIME_DIR" "$NEW_FILES" "$CONSOLE_LOG" "$COMMANDS_CACHE" "$COMMANDS_CACHE".*
+}
+
+# Removes the files of sessions that ended without cleaning up (killed with
+# SIGKILL, or from before cleanup existed): the <pid> and <pid>.* entries of the
+# prime folder whose process is gone.
+clean_stale_sessions() {
+    local entry pid
+    for entry in "$CACHE_DIR"/prime/*; do
+        [[ -e "$entry" ]] || continue
+        pid="${entry##*/}"; pid="${pid%%.*}"
+        [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+        if ! kill -0 "$pid" 2>/dev/null; then rm -rf "$entry"; fi
+    done
 }
 
 # MARK: - Uninstall
@@ -2128,7 +2195,11 @@ version_details() {
     fi
 }
 
-trap quit INT TERM
+# Sourced (tests/run.sh): only define the functions.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+
+trap quit HUP INT TERM
+trap cleanup EXIT
 
 case "$COMMAND" in
     version-line)
@@ -2140,19 +2211,18 @@ case "$COMMAND" in
     setup)
         ensure_injection; verify_injection; ensure_helper; log "Ready: hotreload-ios $TOOL_VERSION · $INJECTION_APP" ;;
     launch)
-        ensure_injection; verify_injection; ensure_helper; check_mac
+        ensure_injection; verify_injection; ensure_helper; check_mac; clean_stale_sessions
         prepare_project; ensure_simulator; load_build_settings
         install_app || exit 1
         start_app; watch_app ;;
     run)
-        ensure_injection; verify_injection; ensure_helper; check_mac
+        ensure_injection; verify_injection; ensure_helper; check_mac; clean_stale_sessions
         prepare_project; ensure_simulator; load_build_settings
         stop_app   # a running copy's file watcher would react to the build
-        if build_app && install_app; then
+        if build_and_install; then
             start_app
         else
-            is_interactive || die "Build failed."
-            err "Build failed. Fix the code, save, then press r."
+            is_interactive || exit 1
         fi
         watch_app ;;
 esac

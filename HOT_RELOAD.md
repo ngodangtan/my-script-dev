@@ -294,7 +294,7 @@ Scheme › Run › Build Configuration), the same one Xcode's Run button builds.
 | Key | What happens |
 |---|---|
 | **`r`** | **Restart.** Stops the app, rebuilds **only the files you changed** (usually a few seconds), reinstalls and relaunches it with hot reload on. Use it for changes that can't be hot reloaded (see section 5). |
-| **`q`** or Ctrl-C | Stops the app and the script. |
+| **`q`** or Ctrl-C | Stops the app and the script. Closing the terminal window does the same, and so does the script ending on an error: the app never keeps running without it, and its temporary files are removed. |
 
 You don't need to press Enter.
 
@@ -383,6 +383,8 @@ To skip the question, or to use a simulator that isn't open, set `SIM_ID`:
 xcrun simctl list devices available          # find the UDID
 SIM_ID=C9B3DC7C-296D-4F2A-B4EC-C52B9A2B150B hotreload-ios
 ```
+
+A UDID that isn't an available simulator stops the script at once with `No available simulator with UDID …`.
 
 ---
 

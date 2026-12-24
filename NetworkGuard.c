@@ -33,11 +33,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-
-#define DYLD_INTERPOSE(replacement, replacee) \
-    __attribute__((used)) static const struct { const void *r; const void *e; } \
-    interpose_##replacee __attribute__((section("__DATA,__interpose"))) = \
-        { (const void *)(unsigned long)&replacement, (const void *)(unsigned long)&replacee };
+#include "Interpose.h"
 
 static const char *guard_dir;   // NULL = guard off
 static size_t guard_dir_len;

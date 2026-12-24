@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D37). Read the relevant entry before changing behaviour.
+`hotreload-ios` is a bash command that hot reloads **any** iOS app in the Simulator using [InjectionNext](https://github.com/johnno1962/InjectionNext). It runs in standalone (InjectionLite) mode and **never modifies the user's project**. It has no package dependency, no build phase and no `.pbxproj` edits. Everything is passed on the command line or through the environment. Keep it that way. Design history and rejected alternatives are in `DECISIONS.md` (D1–D40). Read the relevant entry before changing behaviour.
 
 ## Commands
 
-There is no build system or test suite. The C/ObjC helper is compiled by the script itself.
+There is no build system. The C/ObjC helper is compiled by the script itself. `tests/run.sh` is the offline test suite (D40).
 
 ```bash
 ./install.sh                      # symlink ~/.local/bin/hotreload-ios → hotreload-ios.sh, then run `setup`
@@ -20,11 +20,14 @@ hotreload-ios uninstall [--all] [-y]
 hotreload-ios version             # version line + installed copy, branch, and whether origin has a newer one (fetches, never pulls)
 hotreload-ios --version           # only the version line: tool version, InjectionNext release, git commit
 
-bash -n hotreload-ios.sh          # syntax checks
+tests/run.sh                      # offline tests (~15 s): syntax, log-filter.pl cases, the script's functions on fake logs, the helper build
+bash -n hotreload-ios.sh          # syntax checks only
 perl -c log-filter.pl
 ```
 
-`ensure_helper` rebuilds `AutoReload.dylib` whenever `AutoReload.m`, `NetworkGuard.c` or `XCTestGuard.m` is newer than the dylib, so the next `hotreload-ios setup` or run picks up changes. `-Werror -Wall` is on.
+`tests/run.sh` sources `hotreload-ios.sh` (which then stops before its traps and main `case`) with `HOME` set to a temporary folder, so it never touches the real cache, a simulator or a project. Run it before every change, and add a `log-filter.pl` case when InjectionNext's wording changes.
+
+`ensure_helper` rebuilds `AutoReload.dylib` whenever `AutoReload.m`, `NetworkGuard.c`, `XCTestGuard.m` or `Interpose.h` (the shared `DYLD_INTERPOSE` macro) is newer than the dylib, so the next `hotreload-ios setup` or run picks up changes. `-Werror -Wall` is on.
 
 You can test `log-filter.pl` offline by piping captured console lines into it, with `HR_PRIME_DIR`, `HR_BUNDLE_ID`, `HR_PROJECT_DIR` and `HR_NEW_FILES` set as `start_app` sets them.
 
@@ -32,7 +35,7 @@ You can test `log-filter.pl` offline by piping captured console lines into it, w
 - Use a throwaway copy of a project at `~/hotreload-selftest`. Not under `/tmp` (symlinked paths don't match the build log), not under `~/Library`, and not in a hidden folder.
 - Use a separate, newly created simulator. Never touch simulators the user already has booted.
 - Delete the copy, its DerivedData and the simulator afterwards.
-- Use `expect` for key presses (`r`/`q`) and `pkill -SEGV` (filtered by the test simulator's UDID) to force crashes.
+- Use `expect` for key presses (`r`/`q`). To force a crash, send `kill -SEGV` to the app's pid from `xcrun simctl spawn <UDID> launchctl list` (`UIKitApplication:<bundle id>[…`), not `pkill -f`: a `pkill -f` pattern run from `sh -c` matches that shell too.
 
 ## Architecture
 
@@ -50,11 +53,13 @@ The pieces only make sense together:
     - DYLD fallback framework/library paths, because the bundle links XCTest non-weakly
     - the network-guard variables
   - The app's console is piped through `tee` (unfiltered copy in `prime/<pid>.console.log`) into `log-filter.pl`.
+  - Session files live in `prime/` as `<pid>` and `<pid>.*`. An EXIT trap (`cleanup`) stops the app and removes them however the script ends; `quit` only prints and exits; `clean_stale_sessions` removes dead sessions' files at start-up (D38). Build-log commands are read through `frontend_commands`/`primary_files`, cached per session until a log changes (D39). File lists are read with `parse_list`/`list_files`/`list_has`, reports written with `write_report`.
   - `watch_app` loops on the `r`/`q` keys, restarts after a crash (with a crash-loop guard), and rebuilds/relaunches when the filter reports a new or renamed file through `HR_NEW_FILES`.
   - Every stop the script didn't ask for goes through `diagnose_stop` (D23): `launchctl list` in the simulator, SpringBoard's `Process exited` / runningboardd's `termination reported by launchd` lines from `simctl spawn log show`, the `.ips` crash report (parsed by `crash_report`), and the console copy. It prints a `Why:` block and saves `~/Library/Caches/InjectionNext-cli/reports/*.txt`. Like `log-filter.pl`, it depends on Apple's exact log wording.
   - Settings priority: flags > env vars > `.hotreload-ios` file in the project (KEY=VALUE) > auto-detection.
 - **InjectionNext is downloaded, never vendored.**
   - It's cached in `~/Library/Caches/InjectionNext-cli/<version>/`.
+  - It's only ever downloaded into the cache, unpacked into a temporary folder first; `/Applications/InjectionNext.app` is used only if it has the iOSInjection bundle.
   - `PINNED_VERSION` (2.0.2RC6) is the audited release. `known_zip_sha256` and `known_binary_sha256` hold its hashes, and `KNOWN_BINARY_COUNT` must match the number of Mach-O files `injection_binaries` finds.
   - Any other copy (a different `INJECTION_VERSION`, or `/Applications/InjectionNext.app`) must pass `codesign --verify --deep --strict` with Team ID `9V5A8WE85E` and an `nm -u` check for network APIs.
   - **When bumping the version:** download it, re-audit, update the pin and both hash tables, then re-check `log-filter.pl` against the new log lines.
