@@ -40,9 +40,11 @@ same terminal.
 
 When you save a **new or renamed** `.swift` file, the app is rebuilt and relaunched by itself (`AUTO_RESTART=0` turns that off). If the app crashes, it's rebuilt and relaunched automatically. If it crashes again within 10 s of launching, the command stops retrying and waits for you to fix the code and press `r`. Whenever the app stops on its own, the command says why (crash signal and the line it crashed on, `exit()`, killed, or a launch that failed) and saves a full report under `~/Library/Caches/InjectionNext-cli/reports/`.
 
-Options: `--project PATH`, `--scheme NAME`, `--sim UDID`, `--configuration NAME` (default: the one the scheme runs with), `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
-`hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem.
-Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`).
+Options: `--project PATH`, `--scheme NAME`, `--sim NAME|UDID` (e.g. `"iPhone 17 Pro"`; a missing one is created), `--configuration NAME` (default: the one the scheme runs with), `--verbose` (raw InjectionNext lines); see `hotreload-ios --help`.
+
+What the app is launched with: `-- ARGS` (launch arguments), `-e KEY=VALUE` (environment), `--open-url myapp://cart` (opened in the app after every launch, so a restart goes back to that screen).
+`hotreload-ios --version` prints the tool's version, e.g. `hotreload-ios 1.0.0 (InjectionNext 2.0.2RC6, commit e3aeccd)`; include it when you report a problem. `hotreload-ios version` also says where the command is installed and whether GitHub has a newer version (and the `git pull` to get it).
+Per-project defaults can go in a `.hotreload-ios` file (`SCHEME=…`, `CONTAINER=…`, `SIM_ID=…`, `VERBOSE=1`, `AUTO_RESTART=0`, `OPEN_URL=…`, `APP_ARGS=…`, `APP_ENV_<KEY>=…`).
 With several app schemes it asks which one (pod, test and framework schemes are hidden); to always use one, put `SCHEME=MyApp-Dev` in `.hotreload-ios` (details: [HOT_RELOAD.md → Projects with several schemes](HOT_RELOAD.md#projects-with-several-schemes)).
 
 > Don't build or run from Xcode (⌘R) while hot reloading. Only this command's build has
@@ -57,6 +59,7 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 
 ## Works with
 - `.xcodeproj` and `.xcworkspace` (CocoaPods / SPM). The app target is found from the scheme.
+- **Development pods and local packages next to the project** (`pod 'X', :path => '../X'`): their files hot reload too; their folders are watched along with the project folder.
 - **UIKit** screens are rebuilt after each save.
 - **RxSwift** projects: a screen's `disposeBag` is reset, so old bindings stop.
 - **SwiftUI** screens are left alone, because rebuilding them would blank them. Press `r`, or use the `Inject` package for live SwiftUI reloads.
@@ -67,9 +70,12 @@ InjectionNext's code from connecting anywhere except this Mac (`🛡 Blocked Inj
 |---|---|
 | [`hotreload-ios.sh`](hotreload-ios.sh) | The command: project/scheme detection, simulator selection, build, launch, `r`/`q` keys, crash watch |
 | [`log-filter.pl`](log-filter.pl) | Filters the app's output: your lines pass through, InjectionNext's become one status line per save; also makes InjectionNext's ignored first change so your first save works |
+| [`XCTestGuard.m`](XCTestGuard.m) | Built into the helper: hides XCTest (which InjectionNext loads) from your app, so a "running unit tests?" check answers no, as under ⌘R. |
 | [`NetworkGuard.c`](NetworkGuard.c) | Built into the helper: InjectionNext's code may only connect to this Mac; anything else is blocked and printed. Your app's networking is untouched. |
-| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift) and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
+| [`Interpose.h`](Interpose.h) | The `DYLD_INTERPOSE` macro the two guards share |
+| [`AutoReload.m`](AutoReload.m) | Helper loaded next to InjectionNext. After each injection it resets `disposeBag` (RxSwift), recreates the screen's view properties and rebuilds the visible UIKit screen. It's compiled by the command and never part of your app. |
 | [`install.sh`](install.sh) | Installs the `hotreload-ios` command (`--uninstall` = `hotreload-ios uninstall`) |
+| [`tests/run.sh`](tests/run.sh) | Offline tests: syntax, `log-filter.pl` on sample InjectionNext output, the script's functions on fake build logs and file lists, the helper build. No simulator, build or download. |
 | [`HOT_RELOAD.md`](HOT_RELOAD.md) | **Full user guide**: options, what can and can't be hot reloaded, how it works, troubleshooting |
 | [`PROGRESS.md`](PROGRESS.md) | Progress log: what was built, how it was tested, known limitations, open items |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log: why it works this way and which alternatives were rejected |
